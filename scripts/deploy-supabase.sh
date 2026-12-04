@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the API into one file and deploys it as the Supabase Edge Function "api".
 # Needs: deno (2.4+), and a Supabase personal access token sent to api.supabase.com
-# (SUPABASE_ACCESS_TOKEN, or injected by a proxy). Usage: scripts/deploy-supabase.sh <project-ref>
+# (SUPABASE_ACCESS_TOKEN, or injected by a proxy). Usage: bash scripts/deploy-supabase.sh <project-ref>
 #
 # Supabase refuses functions over 5 MB, so the bundle is shrunk by removing whitespace only.
 # Do NOT use `deno bundle --minify`: it breaks a dynamic require ("node:tty") and the function

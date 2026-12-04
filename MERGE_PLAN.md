@@ -45,7 +45,7 @@ Status: **not merged, not deployed.** Needs the owner's explicit approval.
    `npm run test:seller`.
 4. Push with `npm run sync:push -- "Merge seller-studio-completion"`. This
    redeploys desknoty.com (GitHub Pages).
-5. Redeploy the API: `scripts/deploy-supabase.sh mrcnonqrgrumxyvgpfqr`.
+5. Redeploy the API: `bash scripts/deploy-supabase.sh mrcnonqrgrumxyvgpfqr`.
 6. Verify: `node scripts/hosted-check.mjs https://mrcnonqrgrumxyvgpfqr.supabase.co/functions/v1`
    (expects Pro + verified test accounts) and open Seller Studio on desknoty.com.
 
@@ -56,7 +56,7 @@ Status: **not merged, not deployed.** Needs the owner's explicit approval.
   skipped for everyone; nothing else changes.
 - **Code rollback:** `git revert --no-edit <merge-commit>` on `main`, then
   `npm run sync:push -- "Revert seller-studio-completion"` and
-  `scripts/deploy-supabase.sh mrcnonqrgrumxyvgpfqr`. No force-push, no reset.
+  `bash scripts/deploy-supabase.sh mrcnonqrgrumxyvgpfqr`. No force-push, no reset.
 - **Data:** the only new data is `seller_grandfathered` and one
   `site_settings` row; leaving them in place after a revert is harmless.
   Orders, stores, products and files are never modified by this change.
