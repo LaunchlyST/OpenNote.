@@ -123,7 +123,13 @@ async function phoneStartNow(a, prof = {}) {
   if (a?.headless !== false) args.push('-no-window')
   const fast = await hasAccel()
   // Without hardware acceleration (no KVM / Hyper-V / WHPX) the emulator can still run x86 images in software, very slowly.
-  if (!fast) args.push('-accel', 'off', '-gpu', 'swiftshader_indirect')
+  if (!fast) {
+    args.push('-accel', 'off', '-gpu', 'swiftshader_indirect')
+    // In software mode the emulator otherwise runs every phone on one CPU core; use the phone's own core count.
+    let cores = 2
+    try { cores = Number((/^hw\.cpu\.ncore\s*=\s*(\d+)/m.exec(readFileSync(join(avdHome(), `${avd}.avd`, 'config.ini'), 'utf8')) ?? [])[1]) || 2 } catch { /* default */ }
+    args.push('-cores', String(Math.max(1, Math.min(16, cores))))
+  }
   else args.push('-gpu', prof.gpu ?? 'auto')
   // Fixed DNS servers: the usual cure for "connected but no internet" when the computer's own DNS (VPN, IPv6-only, company DNS) does not work inside Android.
   if (prof.dns) args.push('-dns-server', prof.dns)

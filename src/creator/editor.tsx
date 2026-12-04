@@ -394,6 +394,22 @@ function Inspector({ clip, track, local, edit, project, setProject }: { clip?: C
   )
 }
 
+/** The editor measures text in pixels of a 1080-wide frame; the FFmpeg renderer wants a share of the frame height. */
+function forRender(p: Project): Project {
+  const k = p.width / (1080 * p.height)
+  const st = p.subtitles.style
+  return {
+    ...p,
+    tracks: p.tracks.map((tr) => ({ ...tr, clips: tr.clips.map((c) => {
+      const o: Clip & { rotation?: number } = { ...c }
+      if (tr.kind === 'text') { o.size = (c.size ?? 64) * k; (o as { stroke?: unknown }).stroke = c.stroke ? '#000000' : undefined }
+      if (c.rotate != null) o.rotation = c.rotate
+      return o
+    }) })),
+    subtitles: { ...p.subtitles, style: { ...st, size: (st?.size ?? 56) * k } },
+  }
+}
+
 function ExportDialog({ project, name, onClose, onDone }: { project: Project; name: string; onClose: () => void; onDone: (m: string) => void }) {
   const [res, setRes] = useState(1080); const [quality, setQuality] = useState('balanced'); const [file, setFile] = useState(name); const [err, setErr] = useState<string | null>(null)
   const short = Math.min(project.width, project.height); const k = res / short
@@ -406,7 +422,7 @@ function ExportDialog({ project, name, onClose, onDone }: { project: Project; na
       <p className="cr-small">{w}×{hh}, H.264 + AAC MP4. Renders with FFmpeg on your computer; the video is saved to the Media Library. Progress is in Running Tasks.</p>
       {err && <div className="cr-error">{err}</div>}
       <div className="cr-dialog-foot"><button className="cr-btn" onClick={onClose}>Cancel</button>
-        <button className="cr-btn cr-btn-primary" onClick={() => api('/media/render', { method: 'POST', json: { project: { ...project, width: w, height: hh }, name: file, quality } }).then(() => onDone('Export started. See Running Tasks; the video appears in the Media Library.'), (e) => setErr(e.message))}>Export</button></div>
+        <button className="cr-btn cr-btn-primary" onClick={() => api('/media/render', { method: 'POST', json: { project: { ...forRender(project), width: w, height: hh }, name: file, quality } }).then(() => onDone('Export started. See Running Tasks; the video appears in the Media Library.'), (e) => setErr(e.message))}>Export</button></div>
     </Dialog>
   )
 }

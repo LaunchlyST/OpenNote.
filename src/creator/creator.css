@@ -182,3 +182,28 @@
 .cr-picker{max-height:50vh;overflow:auto}
 @media (max-width:760px){.cr-media{grid-template-columns:1fr}.cr-media-side{flex-direction:row;flex-wrap:wrap}.cr-storage{width:100%}.cr-upload{grid-template-columns:1fr}}
 .cr-vrow{display:flex;gap:6px;align-items:center}.cr-vrow select,.cr-vrow input{flex:1;min-width:0}
+
+/* Video editor */
+.cr-editor{display:flex;flex-direction:column;gap:10px;min-width:0}
+.cr-editor-top{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:12px;align-items:start}
+.cr-editor-preview{display:flex;flex-direction:column;align-items:center;gap:6px;background:#0b0b0f;border-radius:12px;padding:12px;min-width:0}
+.cr-editor-preview canvas{max-width:100%;max-height:52vh;width:auto;height:auto;background:#000;border-radius:6px}
+.cr-editor-preview .cr-toolbar{color:#e6e6ea}
+.cr-inspector{max-width:none;max-height:62vh;overflow:auto;padding:12px 14px}
+.cr-row-wrap{display:flex;flex-wrap:wrap;gap:6px 12px}
+.cr-timeline{display:flex;border:1px solid var(--line);border-radius:10px;background:var(--panel);overflow:hidden;cursor:pointer;user-select:none}
+.cr-tl-heads{flex:none;width:132px;border-right:1px solid var(--line);padding-top:22px}
+.cr-tl-head{height:40px;display:flex;align-items:center;justify-content:space-between;gap:4px;padding:0 8px;font-size:11px;white-space:nowrap;text-transform:capitalize;border-bottom:1px solid var(--line)}
+.cr-tl-lanes{position:relative;overflow-x:auto;flex:1 0 auto}
+.cr-timeline > .cr-tl-lanes{flex:1;min-width:0}
+.cr-tl-ruler{position:relative;height:22px;border-bottom:1px solid var(--line);font-size:10px;opacity:.7}
+.cr-tl-ruler span{position:absolute;top:4px;border-left:1px solid var(--line);padding-left:3px;height:16px}
+.cr-tl-lane{position:relative;height:40px;border-bottom:1px solid var(--line)}
+.cr-tl-clip{position:absolute;top:5px;height:30px;border:0;border-radius:6px;padding:0 6px;font-size:11px;color:#fff;background:#5b6ee1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:left;cursor:grab}
+.cr-tl-lane.is-overlay .cr-tl-clip{background:#d0763b}
+.cr-tl-lane.is-audio .cr-tl-clip{background:#2f9e6a}
+.cr-tl-lane.is-text .cr-tl-clip{background:#9b59b6}
+.cr-tl-lane.is-subs .cr-tl-clip{background:#6b7280;height:20px;top:10px}
+.cr-tl-clip.is-sel{outline:2px solid #ffd43b;outline-offset:1px}
+.cr-tl-playhead{position:absolute;top:0;bottom:0;width:2px;background:#ef4444;pointer-events:none}
+@media (max-width:900px){.cr-editor-top{grid-template-columns:1fr}.cr-inspector{max-height:none}}

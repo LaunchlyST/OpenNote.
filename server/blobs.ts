@@ -10,7 +10,7 @@
  * request, so paths cannot be steered by a client.
  */
 import { copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { Response } from 'express'
 
 export type Kind = 'files' | 'media' | 'creator'
@@ -43,7 +43,7 @@ function diskBlobs(given: Partial<Record<Kind, string>>): Blobs {
   const dirs = given as Record<Kind, string>
   return {
     async put(kind, id, body) {
-      writeFileSync(join(dirs[kind], id), body)
+      const p = join(dirs[kind], id); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, body)
     },
     async remove(kind, id) {
       try {
@@ -62,7 +62,7 @@ function diskBlobs(given: Partial<Record<Kind, string>>): Blobs {
       createReadStream(path).pipe(res)
     },
     async putFile(kind, id, src) {
-      copyFileSync(src, join(dirs[kind], id))
+      const p = join(dirs[kind], id); mkdirSync(dirname(p), { recursive: true }); copyFileSync(src, p)
     },
     pathOf(kind, id) {
       const p = join(dirs[kind], id)

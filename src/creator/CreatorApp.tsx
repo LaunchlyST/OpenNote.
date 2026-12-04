@@ -3,7 +3,9 @@ import { ChevronsLeft, ChevronsRight, ArrowLeft, Moon, Sun, Lock } from 'lucide-
 import { useRouter } from '../router'
 import { apiUrl } from '../lib/api-base'
 import { Logo } from '../landing/components/primitives'
-import { ALL_MODULES, CREATOR_GROUPS, LIVE_PHASE } from './modules'
+import { ALL_MODULES, CREATOR_GROUPS, isLive } from './modules'
+import { MediaScreen } from './media'
+import { EditorScreen } from './editor'
 import { SyncScreen, AppsScreen, FilesScreen, NetworkScreen, AdbScreen } from './tools'
 import { CreatorProvider, PhonesScreen, WallScreen, ComputersScreen, ResourcesScreen, GroupsScreen, BrowsersScreen, ActivityScreen } from './screens'
 import { ProjectBar, useProjectId } from './projects'
@@ -19,7 +21,7 @@ export default function CreatorApp() {
   const [dark, setDark] = useState(() => localStorage.getItem(THEME_KEY) === 'dark')
   const [collapsed, setCollapsed] = useState(() => { const v = localStorage.getItem(COLLAPSE_KEY); return v ? v === '1' : window.innerWidth < 720 })
   const [projectId, setProjectId] = useProjectId()
-  const active = ALL_MODULES.find((x) => x.phase <= LIVE_PHASE && path === `/creator/${x.id}`) ?? ALL_MODULES[0]
+  const active = ALL_MODULES.find((x) => isLive(x) && path === `/creator/${x.id}`) ?? ALL_MODULES[0]
 
   useEffect(() => {
     let alive = true
@@ -71,7 +73,7 @@ export default function CreatorApp() {
             <div key={g.title} className="cr-group">
               {!collapsed && <div className="cr-group-title">{g.title}</div>}
               {g.items.map((it) => {
-                const live = it.phase <= LIVE_PHASE
+                const live = isLive(it)
                 return (
                   <button
                     key={it.id}
@@ -116,6 +118,8 @@ export default function CreatorApp() {
           {active.id === 'file-manager' && <FilesScreen />}
           {active.id === 'network-manager' && <NetworkScreen />}
           {active.id === 'adb' && <AdbScreen />}
+          {active.id === 'media-library' && <MediaScreen />}
+          {active.id === 'video-editor' && <EditorScreen />}
         </section>
       </main>
     </div>
@@ -135,7 +139,7 @@ function Overview() {
             <tr key={p}>
               <td>{p}</td>
               <td>{ALL_MODULES.filter((x) => x.phase === p).map((x) => x.label).join(', ')}</td>
-              <td><span className={`cr-pill${p <= LIVE_PHASE ? ' is-live' : ''}`}>{p <= LIVE_PHASE ? 'Live' : 'Planned'}</span></td>
+              <td>{(() => { const n = ALL_MODULES.filter((x) => x.phase === p && isLive(x)).length; const all = n === ALL_MODULES.filter((x) => x.phase === p).length; return <span className={`cr-pill${n ? ' is-live' : ''}`}>{all ? 'Live' : n ? 'Partly live' : 'Planned'}</span> })()}</td>
             </tr>
           ))}
         </tbody>

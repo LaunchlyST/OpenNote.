@@ -176,7 +176,9 @@ export async function handleUpload(req: Request, res: Response, userId: string, 
     const item = await saveFile(userId, { ...staged, name, parentId, meta: pickMeta(meta), by })
     res.status(201).json({ item })
   } catch (e) {
-    res.status((e as { status?: number }).status ?? 500).json({ error: (e as Error).message })
+    const status = (e as { status?: number }).status
+    if (!status) console.error('[creator] media save failed:', e)
+    res.status(status ?? 500).json({ error: status ? (e as Error).message : 'Could not save that file on the server. Please try again.' })
   } finally { rmSync(staged.path, { force: true }) }
 }
 const pickMeta = (m: Record<string, unknown>) => {

@@ -18,3 +18,7 @@ export const CREATOR_GROUPS: CreatorGroup[] = [
 export const LIVE_PHASE = 3
 
 export const ALL_MODULES = CREATOR_GROUPS.flatMap((g) => g.items)
+
+/** Modules of a later phase that are already finished and switched on. */
+const LIVE_EARLY = new Set(['media-library', 'video-editor'])
+export const isLive = (x: CreatorModule) => x.phase <= LIVE_PHASE || LIVE_EARLY.has(x.id)
