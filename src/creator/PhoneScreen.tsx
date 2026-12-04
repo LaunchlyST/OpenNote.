@@ -18,7 +18,7 @@ export function PhoneScreen({ computerId, serial, quality = 'medium', controls =
   const down = useRef<{ x: number; y: number; t: number } | null>(null)
   const typed = useRef(''); const typeTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const say = (m: string) => { setMsg(m); onError?.(m); setTimeout(() => setMsg(null), 4000) }
-  const req = (op: string, args: Record<string, unknown> = {}, file?: ArrayBuffer) => link.request(computerId, op, { serial, ...args }, file)
+  const req = (op: string, args: Record<string, unknown> = {}, file?: ArrayBuffer) => link.request(computerId, op, { serial, ...args }, file, file ? 900_000 : 120_000)
 
   useEffect(() => {
     const off = link.onFrame((f) => { if (f.serial === serial) setFrame({ url: f.url, w: f.w, h: f.h, ms: f.ms, q: f.q }) })
@@ -37,12 +37,22 @@ export function PhoneScreen({ computerId, serial, quality = 'medium', controls =
     const d = down.current; down.current = null; if (!d || !frame) return
     const p = toDevice(e); const dist = Math.hypot(p.x - d.x, p.y - d.y)
     if (dist < 12) void req('input.tap', { x: p.x, y: p.y }).catch((x) => say(x.message))
-    else void req('input.swipe', { x1: d.x, y1: d.y, x2: p.x, y2: p.y, ms: Math.max(120, Date.now() - d.t) }).catch((x) => say(x.message))
+    else void req('input.swipe', { x1: d.x, y1: d.y, x2: p.x, y2: p.y, ms: Math.max(400, Date.now() - d.t) }).catch((x) => say(x.message))
   }
+  // Wheel scrolls the phone, not the page: a non-passive listener so the page does not move.
+  useEffect(() => {
+    const el = boxRef.current; if (!el) return
+    const stop = (e: WheelEvent) => e.preventDefault()
+    el.addEventListener('wheel', stop, { passive: false })
+    return () => el.removeEventListener('wheel', stop)
+  }, [])
+  const wheelAt = useRef(0)
   const onWheel = (e: React.WheelEvent) => {
+    if (Date.now() - wheelAt.current < 400) return // one swipe per wheel gesture
+    wheelAt.current = Date.now()
     if (!frame) return
     const p = toDevice(e); const dy = Math.max(-frame.h / 3, Math.min(frame.h / 3, -e.deltaY * 2))
-    void req('input.swipe', { x1: p.x, y1: p.y, x2: p.x, y2: Math.max(0, Math.min(frame.h, p.y + dy)), ms: 200 }).catch(() => {})
+    void req('input.swipe', { x1: p.x, y1: p.y, x2: p.x, y2: Math.max(0, Math.min(frame.h, p.y + dy)), ms: 800 }).catch(() => {})
   }
   const flushText = () => { const t = typed.current; typed.current = ''; if (t) void req('input.text', { text: t }).catch((x) => say(x.message)) }
   const onKey = (e: React.KeyboardEvent) => {

@@ -241,7 +241,7 @@ function PhoneDetail({ phone, live, onBack, onSave, groups }: { phone: Item<Phon
           <div className="cr-card cr-prose">
             <p><b>Device</b> {dev ? `${dev.serial} · ${dev.model} · Android ${dev.android ?? '?'} · ${dev.abi ?? ''} · ${dev.size ?? ''}` : '—'}</p>
             <p><b>Group</b> {groups.find((g) => g.id === phone.data.groupId)?.name ?? 'None'}</p>
-            <p><b>Settings</b> {phone.data.cores ?? '?'} cores · {phone.data.ramMb ?? '?'} MB RAM · {phone.data.storageGb ?? '?'} GB</p>
+            {phone.data.avd && <p><b>Settings</b> {phone.data.cores ?? '?'} cores · {phone.data.ramMb ?? '?'} MB RAM · {phone.data.storageGb ?? '?'} GB</p>}
           </div>
           <Field label={`Notes (${saved === 'saving' ? 'saving…' : saved === 'error' ? 'not saved' : 'saved'})`}><textarea rows={4} value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
           {cid && dev && <div className="cr-card cr-prose">

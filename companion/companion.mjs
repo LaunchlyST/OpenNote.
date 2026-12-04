@@ -61,7 +61,7 @@ const AVD = /^[A-Za-z0-9._-]{1,64}$/
 const PKG = /^[A-Za-z0-9._]{1,200}$/
 const int = (v, lo, hi) => { const n = Math.round(Number(v)); if (!Number.isFinite(n)) throw new Error('Bad number.'); return Math.min(Math.max(n, lo), hi) }
 function serialOf(a) { if (!SERIAL.test(String(a?.serial ?? ''))) throw new Error('Unknown phone.'); return a.serial }
-const adb = (serial, ...args) => run(tool('adb'), ['-s', serial, ...args], { maxBuffer: 64 * 1024 * 1024, timeout: 120_000 })
+const adb = (serial, ...args) => run(tool('adb'), ['-s', serial, ...args], { maxBuffer: 64 * 1024 * 1024, timeout: args[0] === 'install' || args[0] === 'push' ? 900_000 : 120_000 })
 /** `input text` runs through the phone's shell: escape everything that is not a letter or digit. */
 const inputText = (t) => String(t).slice(0, 2000).replace(/[^A-Za-z0-9]/g, (ch) => (ch === ' ' ? '%s' : `\\${ch}`))
 
@@ -76,9 +76,10 @@ async function devices() {
       const d = { serial: m[1], state: m[2], model: (m[3].match(/model:(\S+)/) ?? [])[1] ?? '' }
       if (d.state === 'device') {
         try {
-          const { stdout: p } = await adb(d.serial, 'shell', 'getprop ro.build.version.release; getprop ro.product.cpu.abi; wm size; getprop sys.boot_completed')
-          const [rel, abi, size, booted] = p.split('\n').map((s) => s.trim())
-          Object.assign(d, { android: rel, abi, size: (size.match(/(\d+x\d+)\s*$/) ?? [])[1] ?? '', booted: booted === '1' })
+          const { stdout: p } = await adb(d.serial, 'shell', 'echo "R=$(getprop ro.build.version.release)"; echo "A=$(getprop ro.product.cpu.abi)"; echo "B=$(getprop sys.boot_completed)"; wm size')
+          const val = (k) => (p.match(new RegExp(`^${k}=(.*)$`, 'm')) ?? [])[1]?.trim() ?? ''
+          const sizes = [...p.matchAll(/size:\s*(\d+x\d+)/g)].map((m) => m[1])
+          Object.assign(d, { android: val('R'), abi: val('A'), size: sizes.pop() ?? '', booted: val('B') === '1' })
         } catch { /* still booting */ }
         if (d.serial.startsWith('emulator-')) {
           try { const { stdout: n } = await adb(d.serial, 'emu', 'avd', 'name'); d.avd = n.split('\n')[0].trim() } catch { /* ignore */ }
@@ -221,7 +222,21 @@ function browserStart(a) {
 function browserStop(a) { const c = browsers.get(String(a?.id ?? '')); if (!c) return { stopped: false }; c.kill(); return { stopped: true } }
 
 /* ---------------- request handling ---------------- */
+/** Input for one phone runs strictly in order, one command at a time, so fast typing is never reordered or dropped. */
+const inputQueues = new Map()
+function queued(serial, fn) {
+  const prev = inputQueues.get(serial) ?? Promise.resolve()
+  const next = prev.catch(() => {}).then(fn)
+  inputQueues.set(serial, next)
+  next.finally(() => { if (inputQueues.get(serial) === next) inputQueues.delete(serial) })
+  return next
+}
 async function handle(ws, msg, body) {
+  const a = msg.args ?? {}
+  if (String(msg.op).startsWith('input.')) return queued(serialOf(a), () => handleNow(ws, msg, body))
+  return handleNow(ws, msg, body)
+}
+async function handleNow(ws, msg, body) {
   const a = msg.args ?? {}
   switch (msg.op) {
     case 'devices': return { ...(await devices()), images: await systemImages() }
