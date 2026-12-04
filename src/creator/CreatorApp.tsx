@@ -7,6 +7,7 @@ import { ALL_MODULES, CREATOR_GROUPS, isLive } from './modules'
 import { MediaScreen } from './media'
 import { EditorScreen } from './editor'
 import { AiAssistantScreen, AiImageScreen, AiVideoScreen } from './ai'
+import { StudioScreen, BuilderScreen, TemplatesScreen, SchedulerScreen, RunningTasksScreen, TaskHistoryScreen } from './automation'
 import { SyncScreen, AppsScreen, FilesScreen, NetworkScreen, AdbScreen } from './tools'
 import { CreatorProvider, PhonesScreen, WallScreen, ComputersScreen, ResourcesScreen, GroupsScreen, BrowsersScreen, ActivityScreen } from './screens'
 import { ProjectBar, useProjectId } from './projects'
@@ -22,7 +23,7 @@ export default function CreatorApp() {
   const [dark, setDark] = useState(() => localStorage.getItem(THEME_KEY) === 'dark')
   const [collapsed, setCollapsed] = useState(() => { const v = localStorage.getItem(COLLAPSE_KEY); return v ? v === '1' : window.innerWidth < 720 })
   const [projectId, setProjectId] = useProjectId()
-  const active = ALL_MODULES.find((x) => isLive(x) && path === `/creator/${x.id}`) ?? ALL_MODULES[0]
+  const active = ALL_MODULES.find((x) => isLive(x) && path.split("?")[0] === `/creator/${x.id}`) ?? ALL_MODULES[0]
 
   useEffect(() => {
     let alive = true
@@ -124,6 +125,12 @@ export default function CreatorApp() {
           {active.id === 'ai-assistant' && <AiAssistantScreen />}
           {active.id === 'ai-image-generator' && <AiImageScreen />}
           {active.id === 'ai-video-generator' && <AiVideoScreen />}
+          {active.id === 'automation-studio' && <StudioScreen />}
+          {active.id === 'visual-workflow-builder' && <BuilderScreen />}
+          {active.id === 'automation-templates' && <TemplatesScreen />}
+          {active.id === 'task-scheduler' && <SchedulerScreen />}
+          {active.id === 'running-tasks' && <RunningTasksScreen />}
+          {active.id === 'task-history' && <TaskHistoryScreen />}
         </section>
       </main>
     </div>

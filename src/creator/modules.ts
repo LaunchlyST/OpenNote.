@@ -15,10 +15,10 @@ export const CREATOR_GROUPS: CreatorGroup[] = [
 ]
 
 /** Highest finished phase: modules up to this phase are switched on. */
-export const LIVE_PHASE = 3
+export const LIVE_PHASE = 5
 
 export const ALL_MODULES = CREATOR_GROUPS.flatMap((g) => g.items)
 
 /** Modules of a later phase that are already finished and switched on. */
-const LIVE_EARLY = new Set(['media-library', 'video-editor', 'ai-assistant', 'ai-image-generator', 'ai-video-generator'])
+const LIVE_EARLY = new Set<string>([])
 export const isLive = (x: CreatorModule) => x.phase <= LIVE_PHASE || LIVE_EARLY.has(x.id)
