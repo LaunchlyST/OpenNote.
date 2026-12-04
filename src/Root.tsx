@@ -33,6 +33,7 @@ const PublicStore = lazy(() => import('./store/PublicStore'))
 // Shared desknoty.com/p/<shortId> links. This is the GitHub Pages bootstrap;
 // Express answers the same path with a real redirect when it hosts the site.
 const ShortLink = lazy(() => import('./store/ShortLink'))
+const CreatorApp = lazy(() => import('./creator/CreatorApp'))
 const NewHome = lazy(() => import('./landing/NewHome'))
 
 /** desknoty.com/home-preview: the new homepage, for signed-in admins only. */
@@ -156,6 +157,13 @@ function Routes() {
   }
   if (path === '/') return <HomeGate />
   if (path === '/landing') return <LandingGate />
+  if (path === '/creator' || path.startsWith('/creator/')) {
+    return (
+      <Suspense fallback={<RouteFallback />}>
+        <CreatorApp />
+      </Suspense>
+    )
+  }
   const bare = path.replace(/\/$/, '').slice(1)
   const shortId = path.startsWith('/p/') ? path.slice(3) : isRootShortId(bare) ? bare : ''
   if (isShortProductId(shortId)) {

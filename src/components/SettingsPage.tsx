@@ -1215,6 +1215,24 @@ function BillingSection() {
         })}
       </div>
 
+      <div className="flex justify-center" data-testid="creator-box">
+        <div className="flex w-full max-w-[420px] flex-col items-center rounded-2xl border border-[#ececea] bg-white p-5 text-center">
+          <div className="flex items-center gap-2">
+            <h3 className="text-[14px] font-semibold text-[#191919]">Creator</h3>
+            <Badge tone="accent">Included with Pro</Badge>
+          </div>
+          <p className="mt-2 text-[12.5px] text-[#6b6a66]">
+            Android phones, automation, publishing and AI creative tools in one dashboard. No extra subscription.
+          </p>
+          <a
+            href="/creator"
+            className="mt-4 flex h-9 items-center justify-center rounded-[10px] bg-[#191919] px-5 text-[12.5px] font-semibold text-white"
+          >
+            Open Creator
+          </a>
+        </div>
+      </div>
+
       <SettingsCard title="Planned features" icon={<LayoutGrid className="h-3.5 w-3.5" />}>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[420px] text-left text-[12.5px]">

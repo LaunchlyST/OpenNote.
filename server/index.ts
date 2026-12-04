@@ -22,6 +22,7 @@ import { earlyAccessRouter } from './early-access.ts'
 import { launchRouter } from './launch.ts'
 import { sellerRouter, stripeWebhookHandler } from './seller.ts'
 import { productLinksRouter } from './product-links.ts'
+import { creatorRouter } from './creator.ts'
 
 // Additive only: adds missing tables/columns (e.g. user.role), never drops data.
 await applyMigrations({ quiet: true })
@@ -189,6 +190,9 @@ app.get('/api/plan', requireUser, async (req: AuthedRequest, res) => {
 app.post('/api/billing/checkout', requireUser, (_req, res) => {
   res.status(403).json({ error: 'Desknoty Pro is coming soon and cannot be purchased yet. You have not been charged.' })
 })
+
+// Desknoty Creator: Pro only, checked on the server for every request.
+app.use('/api/creator', requirePlan('pro'), creatorRouter())
 
 // Pro-only API surface. Nothing lives here yet; the guard is in place so a
 // Free account can never reach Pro functionality once it does.

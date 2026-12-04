@@ -169,6 +169,10 @@ try {
   check('Pro cannot be purchased (checkout refused)', checkout.status === 403, `got ${checkout.status}`)
   const pro = await req('GET', '/api/pro/anything', undefined, a.cookies)
   check('Pro-only endpoints refuse Free accounts', pro.status === 403, `got ${pro.status}`)
+  const creatorFree = await req('GET', '/api/creator/access', undefined, a.cookies)
+  check('Creator refuses Free accounts', creatorFree.status === 403, `got ${creatorFree.status}`)
+  const creatorAnon = await req('GET', '/api/creator/access')
+  check('Creator refuses signed-out requests', creatorAnon.status === 401, `got ${creatorAnon.status}`)
 
   console.log('\n  Projects')
   const listA = await req('GET', '/api/projects?workspace=free', undefined, a.cookies)
