@@ -44,3 +44,4 @@ active-agents-check.txt
 data/
 deploy/mail/mail.env
 supabase/functions/api/index.js
+creator-test-screens/

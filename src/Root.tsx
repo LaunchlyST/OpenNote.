@@ -34,6 +34,7 @@ const PublicStore = lazy(() => import('./store/PublicStore'))
 // Express answers the same path with a real redirect when it hosts the site.
 const ShortLink = lazy(() => import('./store/ShortLink'))
 const CreatorApp = lazy(() => import('./creator/CreatorApp'))
+const BillingPage = lazy(() => import('./components/SettingsPage').then((m) => ({ default: m.BillingPage })))
 const NewHome = lazy(() => import('./landing/NewHome'))
 
 /** desknoty.com/home-preview: the new homepage, for signed-in admins only. */
@@ -157,6 +158,13 @@ function Routes() {
   }
   if (path === '/') return <HomeGate />
   if (path === '/landing') return <LandingGate />
+  if (path === '/app/billing') {
+    return (
+      <Suspense fallback={<RouteFallback />}>
+        <BillingPage />
+      </Suspense>
+    )
+  }
   if (path === '/creator' || path.startsWith('/creator/')) {
     return (
       <Suspense fallback={<RouteFallback />}>

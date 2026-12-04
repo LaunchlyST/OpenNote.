@@ -41,13 +41,13 @@ export default function CreatorApp() {
     }[access]
     return shell(
       <div className="cr-gate" data-testid={`creator-${access}`}>
-        <Logo size="md" />
+        <Logo size="md" tone={dark ? "paper" : "ink"} />
         {access !== 'loading' && <Lock className="cr-gate-icon" />}
         <h1>{msg[0]}</h1>
         {msg[1] && <p>{msg[1]}</p>}
         <div className="cr-gate-actions">
           {access === 'signin' && <button className="cr-btn cr-btn-primary" onClick={() => navigate('/app/signin')}>Sign in</button>}
-          {access === 'upgrade' && <button className="cr-btn cr-btn-primary" onClick={() => navigate('/app/account')}>See Pro plan</button>}
+          {access === 'upgrade' && <button className="cr-btn cr-btn-primary" onClick={() => { window.location.href = '/app/billing' }}>See Pro plan</button>}
           {access === 'error' && <button className="cr-btn cr-btn-primary" onClick={() => location.reload()}>Try again</button>}
           {access !== 'loading' && <button className="cr-btn" onClick={() => navigate('/')}>Back to Desknoty</button>}
         </div>
@@ -60,7 +60,7 @@ export default function CreatorApp() {
     <div className={`cr-layout${collapsed ? ' cr-collapsed' : ''}`}>
       <aside className="cr-side" aria-label="Creator navigation">
         <div className="cr-side-top">
-          {!collapsed && <Logo size="sm" />}
+          {!collapsed && <Logo size="sm" tone={dark ? "paper" : "ink"} />}
           <button className="cr-icon-btn" aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={() => setCollapsed((c) => !c)}>
             {collapsed ? <ChevronsRight size={16} /> : <ChevronsLeft size={16} />}
           </button>

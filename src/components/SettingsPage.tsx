@@ -1159,6 +1159,18 @@ const COMPARISON: Array<[string, boolean, boolean, boolean]> = [
   ['Team calendars & roles', false, false, true],
 ]
 
+/** Billing on its own page (/app/billing): the target of Creator's upgrade button and Stripe's return links. */
+export function BillingPage() {
+  return (
+    <div className="min-h-full bg-canvas-warm px-4 py-8">
+      <div className="mx-auto max-w-[980px]">
+        <a href="/app" className="text-[13px] text-[#6b6a66]">← Back to Desknoty</a>
+        <div className="mt-4"><BillingSection /></div>
+      </div>
+    </div>
+  )
+}
+
 function BillingSection() {
   const { user } = useAuth()
   const current = user?.plan === 'pro' ? 'pro' : 'free'

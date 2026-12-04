@@ -104,8 +104,8 @@ export function billingRouter() {
           price_data: { currency: 'gbp', unit_amount: 900, recurring: { interval: 'month' }, product_data: { name: 'Desknoty Pro', description: 'Pro workspace and Desknoty Creator' } },
         }],
         allow_promotion_codes: true,
-        success_url: `${origin()}/app/account?billing=success`,
-        cancel_url: `${origin()}/app/account?billing=cancelled`,
+        success_url: `${origin()}/app/billing?billing=success`,
+        cancel_url: `${origin()}/app/billing?billing=cancelled`,
       })
       res.json({ url: session.url, mode: billing.mode })
     } catch (e) {
@@ -118,7 +118,7 @@ export function billingRouter() {
     if (!u) return void res.status(401).json({ error: 'Not signed in.' })
     const st = stripe(); const sub = await sql.get<{ customerId: string | null }>('SELECT "customerId" FROM pro_subscription WHERE "userId" = ?', u.id)
     if (!st || !sub?.customerId) return void res.status(400).json({ error: 'No Pro subscription to manage.' })
-    const s = await st.billingPortal.sessions.create({ customer: sub.customerId, return_url: `${origin()}/app/account` })
+    const s = await st.billingPortal.sessions.create({ customer: sub.customerId, return_url: `${origin()}/app/billing` })
     res.json({ url: s.url })
   })
   return r
