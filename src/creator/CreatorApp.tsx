@@ -6,6 +6,7 @@ import { Logo } from '../landing/components/primitives'
 import { ALL_MODULES, CREATOR_GROUPS, isLive } from './modules'
 import { MediaScreen } from './media'
 import { EditorScreen } from './editor'
+import { AiAssistantScreen, AiImageScreen, AiVideoScreen } from './ai'
 import { SyncScreen, AppsScreen, FilesScreen, NetworkScreen, AdbScreen } from './tools'
 import { CreatorProvider, PhonesScreen, WallScreen, ComputersScreen, ResourcesScreen, GroupsScreen, BrowsersScreen, ActivityScreen } from './screens'
 import { ProjectBar, useProjectId } from './projects'
@@ -120,6 +121,9 @@ export default function CreatorApp() {
           {active.id === 'adb' && <AdbScreen />}
           {active.id === 'media-library' && <MediaScreen />}
           {active.id === 'video-editor' && <EditorScreen />}
+          {active.id === 'ai-assistant' && <AiAssistantScreen />}
+          {active.id === 'ai-image-generator' && <AiImageScreen />}
+          {active.id === 'ai-video-generator' && <AiVideoScreen />}
         </section>
       </main>
     </div>

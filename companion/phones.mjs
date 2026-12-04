@@ -201,9 +201,16 @@ export function phonesEngine({ HOME, sdkRoot, tool, sdkEnv, avdHome, adb, shell,
     const abis = (await sh(serial, 'getprop ro.product.cpu.abilist')).trim()
     const up = await sh(serial, 'service check package; service check activity').catch(() => '')
     if (/not found/.test(up) || !up.trim()) throw new Error('Android on this phone is not responding (its system is restarting or overloaded). Wait for it to finish starting, or stop other phones, then check again.')
+    const user = await sh(serial, 'am get-started-user-state 0').catch(() => '')
+    if (user.trim() && !/RUNNING_UNLOCKED/.test(user)) throw new Error(`Android has not finished starting (user state ${user.trim().split(/\s+/).pop()}), so apps cannot open yet. Wait for the home screen, then check again. On a slow computer, turn on hardware virtualisation.`)
     const installed = await step('Installed', async () => {
-      const p = await sh(serial, `dumpsys package ${pkg} | grep -E "versionName|primaryCpuAbi" | head -3`)
-      if (!p.trim()) throw new Error('Not installed on this phone. Install it from Google Play (Play Store images) or upload its APK.')
+      const where = (await sh(serial, `pm path ${pkg}`, 60_000).catch(() => '')).trim()
+      if (!where) {
+        const svc = await sh(serial, 'service check package').catch(() => '')
+        if (!/found/.test(svc) || /not found/.test(svc)) throw new Error('Android on this phone stopped responding during the check. Wait a minute and check again.')
+        throw new Error('Not installed on this phone. Install it from Google Play (Play Store images) or upload its APK.')
+      }
+      const p = await sh(serial, `dumpsys package ${pkg} | grep -E "versionName|primaryCpuAbi" | head -3`, 60_000)
       const ver = (p.match(/versionName=(\S+)/) ?? [])[1] ?? '?'; const abi = (p.match(/primaryCpuAbi=(\S+)/) ?? [])[1] ?? 'none'
       if (abi !== 'null' && abi !== 'none' && !abis.split(',').includes(abi)) throw new Error(`Version ${ver} is built for ${abi}; this phone supports ${abis}.`)
       return `Version ${ver} · code for ${abi === 'null' ? 'any CPU' : abi}${/arm/.test(abi) && !/^arm/.test(abis) ? ' (runs through ARM translation)' : ''}`
@@ -213,7 +220,8 @@ export function phonesEngine({ HOME, sdkRoot, tool, sdkEnv, avdHome, adb, shell,
       await sh(serial, `am force-stop ${pkg}`)
       const t0 = Date.now()
       const launched = await step('Starts', async () => {
-        await sh(serial, `monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`)
+        // Busy phones can take a while to accept the launch; try twice.
+        await sh(serial, `monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`, 90_000).catch(async () => { await pause(5000); await sh(serial, `monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`, 90_000) })
         for (let i = 0; i < 30; i++) { await pause(1000); const top = await sh(serial, 'dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | head -1'); if (top.includes(pkg)) return `On screen after ${((Date.now() - t0) / 1000).toFixed(1)} s` }
         throw new Error('Did not come to the front within 30 s.')
       })

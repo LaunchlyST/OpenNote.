@@ -265,7 +265,7 @@ export function creatorFeatures() {
     if (!req.cw!.perms.has(need)) return void res.status(403).json({ error: `Your role does not allow this (${need}).` })
     const args = req.body?.args && typeof req.body.args === 'object' ? req.body.args : {}
     try {
-      const { data } = await hub.ask(req.creatorUser!, op, args, { computerId: String(req.params.id), timeoutMs: op === 'phone.start' ? 20 * 60_000 : op === 'app.check' || op === 'sdk.images' ? 240_000 : 120_000 })
+      const { data } = await hub.ask(req.creatorUser!, op, args, { computerId: String(req.params.id), timeoutMs: op === 'phone.start' ? 20 * 60_000 : op === 'app.check' ? 600_000 : op === 'sdk.images' ? 240_000 : 120_000 })
       if (!QUIET.test(op)) await logActivity(req.creatorUser!, `phone.${op}`, String((args as { serial?: string }).serial ?? ''), `computer ${String(req.params.id).slice(0, 8)}${actorNote(req)}`)
       res.json({ ok: true, data })
     } catch (e) { res.status(502).json({ error: (e as Error).message }) }
