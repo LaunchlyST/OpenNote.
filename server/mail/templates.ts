@@ -6,7 +6,7 @@
  * for the inbox preview line. Every value that reaches the HTML is escaped.
  */
 
-export type EmailKind = 'reset-password' | 'verify-email' | 'test' | 'waitlist-welcome' | 'waitlist-signup' | 'waitlist-launch' | 'order-receipt' | 'welcome' | 'claim-link'
+export type EmailKind = 'reset-password' | 'verify-email' | 'test' | 'waitlist-welcome' | 'waitlist-signup' | 'waitlist-launch' | 'order-receipt' | 'welcome' | 'claim-link' | 'creator-invite'
 
 /** What a template may fill in. `email` and `count` are used by the waitlist emails. */
 export interface EmailData {
@@ -176,6 +176,17 @@ export function renderEmail(kind: EmailKind, data: EmailData): RenderedEmail {
         'Desknoty is one place to write notes, plan tasks and keep track of what matters, without switching between apps.',
       ],
       action: 'Open Desknoty',
+    },
+    'creator-invite': {
+      subject: `${data.name ?? 'Someone'} invited you to their Desknoty Creator workspace`,
+      preheader: 'Accept the invitation to join their Creator team.',
+      heading: 'You’re invited to a Creator workspace',
+      paragraphs: [
+        'Hi,',
+        `${data.name ?? 'A Desknoty Pro member'} invited ${data.email ?? 'you'} to help manage their Desknoty Creator workspace${data.amount ? ` as ${data.amount}` : ''}.`,
+        'Creator is part of Desknoty Pro. Sign in (or create an account) with this email address, then accept the invitation. The link expires in 7 days.',
+      ],
+      action: 'Accept invitation',
     },
     test: {
       subject: 'Desknoty test email',

@@ -25,11 +25,13 @@ import WebSocket from 'ws'
 import sharp from 'sharp'
 import { manage } from './manage.mjs'
 import { ScrcpySession, scrcpyAvailable } from './scrcpy.mjs'
+import { makeIO, mediaOps } from './media.mjs'
+import { aiOps } from './ai.mjs'
 
 const run = promisify(execFile)
 const HOME = join(homedir(), '.desknoty-companion')
 const CONFIG = join(HOME, 'config.json')
-const VERSION = '0.3.0'
+const VERSION = '0.4.0'
 mkdirSync(HOME, { recursive: true, mode: 0o700 })
 
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a)
@@ -187,21 +189,43 @@ function usedBytes(dir) {
   for (const e of readdirSync(dir, { withFileTypes: true })) { const p = join(dir, e.name); if (e.isDirectory()) t += usedBytes(p); else if (e.isFile()) { const st = statSync(p); t += st.blocks ? st.blocks * 512 : st.size } }
   return t
 }
+/**
+ * Phone backups are versioned: ~/.desknoty-companion/backups/<avd>/<timestamp>/.
+ * A restore uses the version asked for (or the newest). Backups made by older
+ * companions (backups/<avd>.avd) still restore.
+ */
+const backupRoot = (avd) => join(HOME, 'backups', avd)
+function phoneBackups(a) {
+  const avd = String(a?.avd ?? ''); if (!AVD.test(avd)) throw new Error('Unknown phone profile.')
+  const out = []
+  if (existsSync(backupRoot(avd))) for (const v of readdirSync(backupRoot(avd)).filter((x) => /^\d{8}T\d{6}$/.test(x)).sort().reverse()) out.push({ version: v, path: join(backupRoot(avd), v), size: usedBytes(join(backupRoot(avd), v)) })
+  const legacy = join(HOME, 'backups', `${avd}.avd`)
+  if (existsSync(legacy)) out.push({ version: 'legacy', path: legacy, size: usedBytes(legacy) })
+  return { backups: out }
+}
 function phoneBackup(a, restore) {
   const avd = String(a?.avd ?? ''); if (!AVD.test(avd)) throw new Error('Unknown phone profile.')
   if (running.has(avd)) throw new Error('Stop the phone first.')
-  const src = join(avdHome(), `${avd}.avd`); const dst = join(HOME, 'backups', `${avd}.avd`)
-  if (!existsSync(src)) throw new Error('That phone profile is not on this computer.')
-  const [from, to] = restore ? [dst, src] : [src, dst]
-  if (restore && !existsSync(dst)) throw new Error('No backup for this phone yet.')
-  mkdirSync(join(HOME, 'backups'), { recursive: true })
-  const need = usedBytes(from); const free = statfsSync(restore ? avdHome() : join(HOME, 'backups'))
+  const live = join(avdHome(), `${avd}.avd`)
+  if (!existsSync(live) && !restore) throw new Error('That phone profile is not on this computer.')
+  let from, to, version
+  if (restore) {
+    const list = phoneBackups(a).backups
+    const pick = a.version ? list.find((b) => b.version === String(a.version)) : list[0]
+    if (!pick) throw new Error('No backup for this phone yet.')
+    from = pick.path; to = live; version = pick.version
+  } else {
+    version = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)
+    from = live; to = join(backupRoot(avd), version)
+    mkdirSync(backupRoot(avd), { recursive: true })
+  }
+  const need = usedBytes(from); const free = statfsSync(restore ? avdHome() : backupRoot(avd))
   if (free.bavail * free.bsize < need * 1.1) throw new Error(`Not enough free disk space: ${(need / 1e9).toFixed(1)} GB needed.`)
   // Copy to a temporary folder first, so a failed copy never leaves a half-written phone.
   const tmp = `${to}.partial`; rmSync(tmp, { recursive: true, force: true })
   copySparse(from, tmp)
   rmSync(to, { recursive: true, force: true }); renameSync(tmp, to)
-  return { ok: true, path: to, size: usedBytes(to), at: new Date().toISOString() }
+  return { ok: true, avd, version, path: to, size: usedBytes(to), at: new Date().toISOString() }
 }
 
 /* ---------------- streaming ---------------- */
@@ -346,7 +370,7 @@ function queued(serial, fn) {
   next.finally(() => { if (inputQueues.get(serial) === next) inputQueues.delete(serial) })
   return next
 }
-const ops = manage({ adb, shell, serialOf, int, allowShell })
+const ops = { ...manage({ adb, shell, serialOf, int, allowShell }), ...mediaOps({ config: readConfig, adb, serialOf }), ...aiOps({ config: readConfig, ...makeIO(readConfig), sharp }) }
 async function handle(ws, msg, body) {
   const a = msg.args ?? {}
   if (String(msg.op).startsWith('input.')) return queued(serialOf(a), () => handleNow(ws, msg, body))
@@ -364,6 +388,7 @@ async function handleNow(ws, msg, body) {
     case 'phone.restart': { const s = serialOf(a); await adb(s, 'reboot'); return { restarting: true } }
     case 'phone.backup': return phoneBackup(a, false)
     case 'phone.restore': return phoneBackup(a, true)
+    case 'phone.backups': return phoneBackups(a)
     case 'stream.start': return streamStart(ws, a, msg.from)
     case 'stream.stop': { streams.get(`${msg.from}|${serialOf(a)}`)?.stop(); return { streaming: false } }
     case 'stream.quality': { const s = streams.get(`${msg.from}|${serialOf(a)}`); if (s) { if (a.quality) s.quality = int(a.quality, 20, 90); if (a.width) s.width = int(a.width, 120, 1440); if (a.fps) s.fps = int(a.fps, 1, 30) } return { ok: Boolean(s) } }
@@ -398,7 +423,11 @@ async function handleNow(ws, msg, body) {
     case 'browser.start': return browserStart(a)
     case 'browser.stop': return browserStop(a)
     case 'browser.list': return { open: [...browsers.keys()] }
-    default: if (Object.hasOwn(ops, msg.op)) return ops[msg.op](a, body); throw new Error('Not supported by this companion version. Download the latest companion from Creator.')
+    default: if (Object.hasOwn(ops, msg.op)) return ops[msg.op](a, body, {
+      // Long jobs report progress; streaming ops (AI chat) send pieces as they come.
+      progress: (pct, text) => { if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'progress', to: msg.from, id: msg.id, pct, msg: text })) },
+      event: (e) => { if (ws.readyState === 1) ws.send(JSON.stringify({ ...e, to: msg.from, id: msg.id })) },
+    }); throw new Error('Not supported by this companion version. Download the latest companion from Creator.')
   }
 }
 

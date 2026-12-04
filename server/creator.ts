@@ -8,6 +8,15 @@ import { fromNodeHeaders } from 'better-auth/node'
 import { auth } from './auth.ts'
 import { sql } from './db.ts'
 import { planOf } from './plans.ts'
+import { bus, can, ensureCoreTables, workspaceFor, withWorkspace } from './creator-core.ts'
+import type { CReq, CW, Perm } from './creator-core.ts'
+import { mediaRouter } from './creator-media.ts'
+import { tasksRouter } from './creator-tasks.ts'
+import { socialRouter } from './creator-social.ts'
+import { devRouter } from './creator-dev.ts'
+import { teamRouter } from './creator-team.ts'
+import { backupsRouter } from './creator-backups.ts'
+import { aiRouter } from './creator-ai.ts'
 
 /**
  * Desknoty Creator API. Mounted behind requirePlan('pro') in index.ts, so every
@@ -23,6 +32,9 @@ const now = () => new Date().toISOString()
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex')
 
 export async function ensureCreatorTables() {
+  await ensureCoreTables()
+  const [m, t, so, d, b] = await Promise.all([import('./creator-media.ts'), import('./creator-tasks.ts'), import('./creator-social.ts'), import('./creator-dev.ts'), import('./creator-backups.ts')])
+  await m.ensureMediaTables(); await t.ensureTaskTables(); await so.ensureSocialTables(); await d.ensureDevTables(); await b.ensureBackupTables()
   await sql.exec(`
     CREATE TABLE IF NOT EXISTS creator_item (
       id TEXT PRIMARY KEY,
@@ -65,7 +77,17 @@ export async function ensureCreatorTables() {
 }
 
 /** Things a user can own any number of. No limits are applied. */
-const KINDS = new Set(['project', 'phone', 'group', 'browser'])
+const KINDS = new Set(['project', 'phone', 'group', 'browser', 'video', 'workflow', 'component'])
+/** Which permission area each item kind belongs to. */
+const AREA: Record<string, [Perm, Perm]> = {
+  project: ['devices.view', 'devices.manage'], phone: ['devices.view', 'devices.manage'], group: ['devices.view', 'devices.manage'], browser: ['devices.view', 'devices.manage'],
+  video: ['media.view', 'media.edit'], workflow: ['automation.view', 'automation.edit'], component: ['automation.view', 'automation.edit'],
+}
+const kindGuard = (write: boolean) => (req: CReq, res: Response, next: () => void) => {
+  const a = AREA[String(req.params.kind)]
+  if (!a) return void res.status(404).json({ error: 'Not found.' })
+  return can(a[write ? 1 : 0])(req, res, next)
+}
 
 export async function logActivity(userId: string, action: string, target = '', detail = '') {
   await sql.run(
@@ -74,12 +96,7 @@ export async function logActivity(userId: string, action: string, target = '', d
   )
 }
 
-type Authed = Request & { creatorUser?: string }
-
-async function userIdOf(req: Request): Promise<string | null> {
-  const s = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) })
-  return s?.user?.id ?? null
-}
+type Authed = CReq
 
 function cleanName(v: unknown): string | null {
   if (typeof v !== 'string') return null
@@ -98,20 +115,28 @@ interface ItemRow { id: string; kind: string; projectId: string | null; name: st
 const toItem = (r: ItemRow) => ({ ...r, data: JSON.parse(r.data || '{}') })
 const COLS = 'id, kind, "projectId", name, data, "createdAt", "updatedAt", "deletedAt"'
 
+/** Browser (session) entry point: resolves the workspace, then the shared feature routes. */
 export function creatorRouter() {
   const r = Router()
-  r.use(async (req: Authed, res, next) => {
-    const id = await userIdOf(req)
-    if (!id) return void res.status(401).json({ error: 'Not signed in.' })
-    req.creatorUser = id
-    res.set('Cache-Control', 'no-store')
-    next()
-  })
+  r.use(withWorkspace)
+  r.get('/access', (req: Authed, res) => res.json({ ok: true, plan: 'pro', workspace: req.cw!.owner, role: req.cw!.role, perms: [...req.cw!.perms], me: req.cw!.actor }))
+  r.use('/team', teamRouter())
+  r.use('/dev', devRouter())
+  r.use(creatorFeatures())
+  return r
+}
 
-  r.get('/access', (_req, res) => res.json({ ok: true, plan: 'pro' }))
+/** Feature routes shared by the browser dashboard and the public API (/api/v1). */
+export function creatorFeatures() {
+  const r = Router()
+  r.use('/media', mediaRouter())
+  r.use(tasksRouter())
+  r.use('/social', socialRouter())
+  r.use('/backups', backupsRouter())
+  r.use('/ai', aiRouter())
 
   // ---- items: projects, phones, groups, browser profiles ----
-  r.get('/items/:kind', async (req: Authed, res) => {
+  r.get('/items/:kind', kindGuard(false), async (req: Authed, res) => {
     const kind = String(req.params.kind)
     if (!KINDS.has(kind)) return void res.status(404).json({ error: 'Not found.' })
     const bin = req.query.bin === '1'
@@ -122,7 +147,7 @@ export function creatorRouter() {
     res.json({ items: rows.map(toItem) })
   })
 
-  r.post('/items/:kind', async (req: Authed, res) => {
+  r.post('/items/:kind', kindGuard(true), async (req: Authed, res) => {
     const kind = String(req.params.kind)
     if (!KINDS.has(kind)) return void res.status(404).json({ error: 'Not found.' })
     const name = cleanName(req.body?.name)
@@ -142,11 +167,11 @@ export function creatorRouter() {
       )
       out.push({ id, kind, projectId, name: n, data: JSON.parse(data), createdAt: t, updatedAt: t, deletedAt: null })
     }
-    await logActivity(req.creatorUser!, `${kind}.create`, out.map((o) => o.name).join(', ').slice(0, 200))
+    await logActivity(req.creatorUser!, `${kind}.create`, out.map((o) => o.name).join(', ').slice(0, 200), actorNote(req))
     res.status(201).json({ items: out })
   })
 
-  r.patch('/items/:kind/:id', async (req: Authed, res) => {
+  r.patch('/items/:kind/:id', kindGuard(true), async (req: Authed, res) => {
     const kind = String(req.params.kind); const id = String(req.params.id)
     const row = await load(req.creatorUser!, id, kind)
     if (!row) return void res.status(404).json({ error: 'Not found.' })
@@ -165,7 +190,7 @@ export function creatorRouter() {
     res.json({ item: toItem({ ...row, name, data, projectId, updatedAt: t }) })
   })
 
-  r.post('/items/:kind/:id/duplicate', async (req: Authed, res) => {
+  r.post('/items/:kind/:id/duplicate', kindGuard(true), async (req: Authed, res) => {
     const kind = String(req.params.kind); const id = String(req.params.id)
     const row = await load(req.creatorUser!, id, kind)
     if (!row) return void res.status(404).json({ error: 'Not found.' })
@@ -190,7 +215,7 @@ export function creatorRouter() {
   })
 
   // Delete = move to the bin. Restore brings it back. Nothing is purged automatically.
-  r.delete('/items/:kind/:id', async (req: Authed, res) => {
+  r.delete('/items/:kind/:id', kindGuard(true), async (req: Authed, res) => {
     const kind = String(req.params.kind); const id = String(req.params.id)
     const row = await load(req.creatorUser!, id, kind)
     if (!row) return void res.status(404).json({ error: 'Not found.' })
@@ -198,7 +223,7 @@ export function creatorRouter() {
     await logActivity(req.creatorUser!, `${kind}.delete`, row.name, 'Moved to the bin; can be restored.')
     res.json({ ok: true })
   })
-  r.post('/items/:kind/:id/restore', async (req: Authed, res) => {
+  r.post('/items/:kind/:id/restore', kindGuard(true), async (req: Authed, res) => {
     const kind = String(req.params.kind); const id = String(req.params.id)
     const row = await load(req.creatorUser!, id, kind, true)
     if (!row) return void res.status(404).json({ error: 'Not found.' })
@@ -208,37 +233,50 @@ export function creatorRouter() {
   })
 
   // ---- activity log ----
-  r.get('/activity', async (req: Authed, res) => {
-    const rows = await sql.all('SELECT at, action, target, detail FROM creator_activity WHERE "userId" = ? ORDER BY at DESC LIMIT 500', req.creatorUser!)
+  r.get('/activity', can('activity.view'), async (req: Authed, res) => {
+    const rows = await sql.all('SELECT at, action, target, detail FROM creator_activity WHERE "userId" = ? ORDER BY at DESC LIMIT 2000', req.creatorUser!)
     res.json({ items: rows })
   })
-  r.post('/activity', async (req: Authed, res) => {
+  r.post('/activity', can('devices.view'), async (req: Authed, res) => {
     const action = cleanName(req.body?.action)
     if (!action) return void res.status(400).json({ error: 'Missing action.' })
-    await logActivity(req.creatorUser!, action, String(req.body?.target ?? ''), String(req.body?.detail ?? ''))
+    await logActivity(req.creatorUser!, action, String(req.body?.target ?? ''), `${String(req.body?.detail ?? '')}${actorNote(req)}`)
     res.json({ ok: true })
   })
 
   // ---- computers (desktop companion) ----
-  r.get('/computers', async (req: Authed, res) => {
+  r.get('/computers', can('devices.view'), async (req: Authed, res) => {
     const rows = await sql.all<{ id: string; name: string; info: string; createdAt: string; lastSeen: string | null }>(
       'SELECT id, name, info, "createdAt", "lastSeen" FROM creator_computer WHERE "userId" = ? AND "revokedAt" IS NULL ORDER BY "createdAt"', req.creatorUser!,
     )
     res.json({ items: rows.map((c) => ({ ...c, info: JSON.parse(c.info || '{}'), online: hub.isOnline(req.creatorUser!, c.id) })) })
   })
-  r.post('/computers/pairing', async (req: Authed, res) => {
+  r.post('/computers/pairing', can('settings.manage'), async (req: Authed, res) => {
     const code = randomBytes(5).toString('hex').toUpperCase() // 10 characters, single use, 10 minutes
     await sql.run('INSERT INTO creator_pairing ("codeHash", "userId", "expiresAt") VALUES (?, ?, ?)', sha256(code), req.creatorUser!, new Date(Date.now() + 600_000).toISOString())
     await logActivity(req.creatorUser!, 'computer.pairing-code')
     res.json({ code, expiresInSeconds: 600 })
   })
-  r.patch('/computers/:id', async (req: Authed, res) => {
+  /** Run one device operation on a computer (dashboard tools and the public API). */
+  r.post('/computers/:id/ops', can('devices.view'), async (req: Authed, res) => {
+    const op = String(req.body?.op ?? '')
+    if (!OPS.has(op) || op.startsWith('stream.') || op.startsWith('mirror.') || op.startsWith('files.upload') || op === 'apk.install' || op === 'file.push') return void res.status(400).json({ error: 'That operation is not available here.' })
+    const need: Perm = READ_OPS.test(op) ? 'devices.view' : MANAGE_OPS.test(op) ? 'devices.manage' : 'devices.control'
+    if (!req.cw!.perms.has(need)) return void res.status(403).json({ error: `Your role does not allow this (${need}).` })
+    const args = req.body?.args && typeof req.body.args === 'object' ? req.body.args : {}
+    try {
+      const { data } = await hub.ask(req.creatorUser!, op, args, { computerId: String(req.params.id), timeoutMs: op === 'phone.start' ? 20 * 60_000 : 120_000 })
+      if (!QUIET.test(op)) await logActivity(req.creatorUser!, `phone.${op}`, String((args as { serial?: string }).serial ?? ''), `computer ${String(req.params.id).slice(0, 8)}${actorNote(req)}`)
+      res.json({ ok: true, data })
+    } catch (e) { res.status(502).json({ error: (e as Error).message }) }
+  })
+  r.patch('/computers/:id', can('settings.manage'), async (req: Authed, res) => {
     const name = cleanName(req.body?.name)
     if (!name) return void res.status(400).json({ error: 'Name needed.' })
     const r2 = await sql.run('UPDATE creator_computer SET name = ? WHERE id = ? AND "userId" = ? AND "revokedAt" IS NULL', name, String(req.params.id), req.creatorUser!)
     res.status(r2.changes ? 200 : 404).json({ ok: Boolean(r2.changes) })
   })
-  r.delete('/computers/:id', async (req: Authed, res) => {
+  r.delete('/computers/:id', can('settings.manage'), async (req: Authed, res) => {
     const id = String(req.params.id)
     const r2 = await sql.run('UPDATE creator_computer SET "revokedAt" = ? WHERE id = ? AND "userId" = ? AND "revokedAt" IS NULL', now(), id, req.creatorUser!)
     if (r2.changes) { hub.kick(req.creatorUser!, id); await logActivity(req.creatorUser!, 'computer.disconnect', id) }
@@ -249,6 +287,9 @@ export function creatorRouter() {
   return r
 }
 
+/** Marks audit entries made by a team member or an API key. */
+export const actorNote = (req: CReq) => (req.cw && req.cw.actor !== req.cw.owner ? ` · by ${req.cw.actor.startsWith('key:') ? `API key ${req.cw.actor.slice(4, 12)}` : `member ${req.cw.actor.slice(0, 8)}`}` : '')
+
 async function load(userId: string, id: string, kind: string, inBin = false) {
   return sql.get<ItemRow>(
     `SELECT ${COLS} FROM creator_item WHERE id = ? AND "userId" = ? AND kind = ? AND "deletedAt" IS ${inBin ? 'NOT ' : ''}NULL`,
@@ -257,6 +298,16 @@ async function load(userId: string, id: string, kind: string, inBin = false) {
 }
 async function owns(userId: string, id: string, kind: string) {
   return Boolean(await load(userId, id, kind))
+}
+
+/** The workspace a companion's bearer token belongs to (for its HTTP job endpoints). */
+export async function companionOwner(req: Request): Promise<string | null> {
+  const token = (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
+  if (!token) return null
+  const row = await sql.get<{ userId: string }>('SELECT "userId" FROM creator_computer WHERE "tokenHash" = ? AND "revokedAt" IS NULL', sha256(token))
+  if (!row) return null
+  const user = await sql.get<{ plan: string | null }>('SELECT plan FROM "user" WHERE id = ?', row.userId)
+  return planOf(user) === 'pro' ? row.userId : null
 }
 
 /**
@@ -291,7 +342,8 @@ export function companionPairRouter() {
 /* Live relay: browser <-> server <-> desktop companion                */
 /* ------------------------------------------------------------------ */
 
-interface Peer { ws: WebSocket; userId: string; computerId?: string; id: string }
+interface Peer { ws: WebSocket; userId: string; computerId?: string; id: string; cw?: CW; info?: Record<string, unknown>; infoAt?: number }
+interface Pending { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout; onProgress?: (p: { pct?: number; msg?: string }) => void; userId: string; computerId: string }
 
 class Hub {
   companions = new Map<string, Peer>() // computerId -> peer
@@ -311,8 +363,52 @@ class Hub {
   computersOf(userId: string) {
     return [...this.companions.values()].filter((p) => p.userId === userId).map((p) => p.computerId!)
   }
+  pending = new Map<string, Pending>()
+  /**
+   * The server's own request to a companion (media jobs, automation, AI).
+   * Picks the given computer, or the least busy online one of this user.
+   */
+  async ask(userId: string, op: string, args: Record<string, unknown>, o: { computerId?: string | null; timeoutMs?: number; onProgress?: Pending['onProgress'] } = {}) {
+    const c = o.computerId ? this.companions.get(o.computerId) : await this.pick(userId)
+    if (!c || c.userId !== userId || c.ws.readyState !== WebSocket.OPEN)
+      throw new Error(o.computerId ? 'That computer is offline. Start the Desknoty companion on it.' : 'No computer is online. Start the Desknoty companion on your PC.')
+    const id = randomUUID()
+    const from = `srv:${id}`
+    return new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(from); reject(new Error('The computer did not answer in time.')) }, o.timeoutMs ?? 120_000)
+      this.pending.set(from, { resolve, reject, timer, onProgress: o.onProgress, userId, computerId: c.computerId! })
+      c.ws.send(JSON.stringify({ t: 'req', id, op, args, from, computerId: c.computerId }))
+    }).then((data) => ({ data, computerId: c.computerId! }))
+  }
+  /** Least-loaded online computer (load average per core, then free memory). */
+  async pick(userId: string) {
+    const mine = [...this.companions.values()].filter((p) => p.userId === userId && p.ws.readyState === WebSocket.OPEN)
+    if (mine.length <= 1) return mine[0]
+    await Promise.all(mine.map((p) => this.refreshInfo(p)))
+    const score = (p: Peer) => { const i = p.info as { load?: number[]; cpus?: number } | undefined; return i?.load && i.cpus ? i.load[0] / i.cpus : 1 }
+    return mine.sort((a, b) => score(a) - score(b))[0]
+  }
+  async refreshInfo(p: Peer) {
+    if (p.infoAt && Date.now() - p.infoAt < 20_000) return p.info
+    try { p.info = (await this.ask(p.userId, 'system.info', {}, { computerId: p.computerId, timeoutMs: 8000 })).data as Record<string, unknown>; p.infoAt = Date.now() } catch { /* keep the old figure */ }
+    return p.info
+  }
+  async infoOf(userId: string, computerId: string) {
+    const p = this.companions.get(computerId)
+    return p && p.userId === userId ? this.refreshInfo(p) : undefined
+  }
+  settle(from: string, msg: { t?: string; ok?: boolean; data?: unknown; error?: string; pct?: number; msg?: string }) {
+    const p = this.pending.get(from)
+    if (!p) return
+    if (msg.t === 'progress') return void p.onProgress?.({ pct: msg.pct, msg: msg.msg })
+    if (msg.t !== 'res') return
+    clearTimeout(p.timer); this.pending.delete(from)
+    if (msg.ok) p.resolve(msg.data); else p.reject(new Error(msg.error || 'The computer reported an error.'))
+  }
 }
-const hub = new Hub()
+export const hub = new Hub()
+/** Live dashboard updates (tasks, notices, posts) go to the workspace's open browsers. */
+bus.on((userId, type, data) => { if (['task', 'notice', 'post', 'media'].includes(type)) hub.toBrowsers(userId, JSON.stringify({ t: 'evt', type, ...data }), false) })
 
 /** The only operations a browser may ask a companion to run. */
 const OPS = new Set([
@@ -326,9 +422,11 @@ const OPS = new Set([
   'files.list', 'files.pull', 'files.upload', 'files.mkdir', 'files.rename', 'files.delete', 'files.storage',
   'net.info', 'net.test', 'net.proxy', 'net.wifi', 'net.airplane', 'net.repair',
   'adb.shell', 'adb.logcat', 'adb.logcat.clear', 'adb.props', 'adb.reboot',
+  // Phase 4: local AI chat (streams back), AI and media tool status
+  'ai.chat', 'ai.status', 'media.tools', 'phone.backups',
 ])
 /** Read-only or high-frequency operations that are not written to the activity log. */
-const QUIET = /^(input\.|stream\.|mirror\.(touch|scroll|text|key)$|devices$|system\.info$|apps\.details$|app\.info$|files\.(list|storage)$|net\.info$|adb\.(logcat|props)$|clipboard\.get$)/
+const QUIET = /^(ai\.(chat|status)$|media\.tools$|phone\.backups$|input\.|stream\.|mirror\.(touch|scroll|text|key)$|devices$|system\.info$|apps\.details$|app\.info$|files\.(list|storage)$|net\.info$|adb\.(logcat|props)$|clipboard\.get$)/
 
 export function attachCreatorSockets(server: Server) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 300 * 1024 * 1024 })
@@ -337,7 +435,9 @@ export function attachCreatorSockets(server: Server) {
     if (url.pathname === '/api/creator/ws/browser') {
       const s = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) }).catch(() => null)
       if (!s || planOf(s.user as { plan?: string }) !== 'pro') return void socket.end('HTTP/1.1 403 Forbidden\r\n\r\n')
-      wss.handleUpgrade(req, socket, head, (ws) => onBrowser(ws, s.user.id))
+      const cw = await workspaceFor(s.user.id, url.searchParams.get('ws'))
+      if ('error' in cw || !cw.perms.has('devices.view')) return void socket.end('HTTP/1.1 403 Forbidden\r\n\r\n')
+      wss.handleUpgrade(req, socket, head, (ws) => onBrowser(ws, cw.owner, cw))
     } else if (url.pathname === '/api/creator/ws/companion') {
       const token = (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
       const row = token ? await sql.get<{ id: string; userId: string }>('SELECT id, "userId" FROM creator_computer WHERE "tokenHash" = ? AND "revokedAt" IS NULL', sha256(token)) : undefined
@@ -349,8 +449,12 @@ export function attachCreatorSockets(server: Server) {
   })
 }
 
-function onBrowser(ws: WebSocket, userId: string) {
-  const peer: Peer = { ws, userId, id: randomUUID() }
+/** Operations that only look; everything else needs devices.control, and these need devices.manage. */
+const READ_OPS = /^(devices|system\.info|apps\.(list|details)|app\.info|files\.(list|storage|pull)|net\.(info|test)|adb\.(logcat|props)|browser\.list|screenshot|stream\.|mirror\.(start|stop)|clipboard\.get)$/
+const MANAGE_OPS = /^(phone\.(create|backup|restore)|app\.(uninstall|clear|disable)|files\.(delete|rename)|adb\.(shell|reboot|logcat\.clear)|net\.(proxy|wifi|airplane|repair))$/
+
+function onBrowser(ws: WebSocket, userId: string, cw: CW) {
+  const peer: Peer = { ws, userId, id: randomUUID(), cw }
   hub.browsers.set(peer.id, peer)
   ws.send(JSON.stringify({ t: 'hello', computers: hub.computersOf(userId) }))
   ws.on('message', (raw, isBinary) => {
@@ -364,6 +468,8 @@ function onBrowser(ws: WebSocket, userId: string) {
       } else msg = JSON.parse(String(raw))
     } catch { return }
     if (msg.t !== 'req' || !msg.computerId || !msg.op || !OPS.has(msg.op)) return
+    const need: Perm = msg.op.startsWith('ai.') || msg.op === 'media.tools' ? 'media.edit' : READ_OPS.test(msg.op) ? 'devices.view' : MANAGE_OPS.test(msg.op) ? 'devices.manage' : 'devices.control'
+    if (!cw.perms.has(need)) return void ws.send(JSON.stringify({ t: 'res', id: msg.id, ok: false, error: `Your role does not allow this (${need}).` }))
     const c = hub.companions.get(msg.computerId)
     if (!c || c.userId !== userId) return void ws.send(JSON.stringify({ t: 'res', id: msg.id, ok: false, error: 'That computer is offline.' }))
     // Tag the request with this browser socket so the reply comes back here only.
@@ -376,7 +482,8 @@ function onBrowser(ws: WebSocket, userId: string) {
       const a = msg.args as Record<string, unknown> | undefined
       // adb.shell keeps the command (not its output) in the audit log; paths and app ids are logged too.
       const what = [a?.pkg, a?.path, msg.op === 'adb.shell' ? String(a?.command ?? '').slice(0, 200) : undefined].filter(Boolean).join(' ')
-      void logActivity(userId, `phone.${msg.op}`, String(a?.serial ?? ''), `computer ${msg.computerId.slice(0, 8)}${what ? ` · ${what}` : ''}`)
+      const by = cw.actor !== cw.owner ? ` · by member ${cw.actor.slice(0, 8)}` : ''
+      void logActivity(userId, `phone.${msg.op}`, String(a?.serial ?? ''), `computer ${msg.computerId.slice(0, 8)}${what ? ` · ${what}` : ''}${by}`)
     }
   })
   ws.on('close', () => {
@@ -402,12 +509,16 @@ function onCompanion(ws: WebSocket, userId: string, computerId: string) {
       } catch { /* ignore malformed */ }
       return
     }
-    let msg: { to?: string }
+    let msg: { to?: string; t?: string }
     try { msg = JSON.parse(String(raw)) } catch { return }
+    if (typeof msg.to === 'string' && msg.to.startsWith('srv:')) return void hub.settle(msg.to, msg)
     hub.toBrowsers(userId, JSON.stringify({ ...msg, computerId }), false, msg.to)
   })
   ws.on('close', () => {
     if (hub.companions.get(computerId) === peer) hub.companions.delete(computerId)
+    // Work in flight on this computer is lost: fail it now so the task can retry elsewhere.
+    for (const [k, p] of hub.pending) if (p.computerId === computerId) { clearTimeout(p.timer); hub.pending.delete(k); p.reject(new Error('The computer went offline.')) }
+    bus.emit(userId, 'computer.offline', { computerId })
     void sql.run('UPDATE creator_computer SET "lastSeen" = ? WHERE id = ?', now(), computerId)
     hub.toBrowsers(userId, JSON.stringify({ t: 'computer', computerId, online: false }), false)
   })

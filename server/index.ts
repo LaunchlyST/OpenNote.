@@ -23,7 +23,12 @@ import { launchRouter } from './launch.ts'
 import { sellerRouter, stripeWebhookHandler } from './seller.ts'
 import { productLinksRouter } from './product-links.ts'
 import { billing, billingRouter, billingWebhookHandler } from './billing.ts'
-import { attachCreatorSockets, companionPairRouter, creatorRouter } from './creator.ts'
+import { attachCreatorSockets, companionOwner, companionPairRouter, creatorRouter } from './creator.ts'
+import { companionMediaRouter } from './creator-media.ts'
+import { hooksRouter, startCreatorWorker, tick as creatorTick } from './creator-tasks.ts'
+import { publishDue, socialPublicRouter } from './creator-social.ts'
+import { deliverDue } from './creator-dev.ts'
+import { apiV1Router, mcpRouter } from './creator-api.ts'
 
 // Additive only: adds missing tables/columns (e.g. user.role), never drops data.
 await applyMigrations({ quiet: true })
@@ -194,7 +199,23 @@ app.use(billingRouter())
 
 // Desknoty Creator: Pro only, checked on the server for every request.
 app.use(companionPairRouter())
+app.use(companionMediaRouter(companionOwner))
+app.use(hooksRouter())
+app.use(socialPublicRouter())
+app.use(mcpRouter(env.apiPort))
+app.use('/api/v1', apiV1Router())
 app.use('/api/creator', requirePlan('pro'), creatorRouter())
+// Creator background work: task queue + schedules, scheduled posts, webhook deliveries.
+startCreatorWorker()
+setInterval(() => { void publishDue(); void deliverDue() }, 5000)
+/** Same work for hosts without long-lived timers (Supabase Cron, every minute). */
+app.post('/api/internal/creator-tick', async (req, res) => {
+  const secret = process.env.CRON_SECRET ?? ''
+  const got = String(req.headers['x-cron-secret'] ?? '')
+  if (!secret || got.length !== secret.length || !timingSafeEqual(Buffer.from(got), Buffer.from(secret))) return void res.status(404).end()
+  await creatorTick(); await publishDue(); await deliverDue()
+  res.json({ ok: true })
+})
 
 // Pro-only API surface. Nothing lives here yet; the guard is in place so a
 // Free account can never reach Pro functionality once it does.
