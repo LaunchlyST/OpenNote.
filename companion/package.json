@@ -1,6 +1,6 @@
 {
   "name": "desknoty-companion",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Desknoty Creator desktop companion: runs Android phones on your own computer and connects them to your Creator dashboard.",

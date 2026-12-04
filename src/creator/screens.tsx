@@ -46,7 +46,8 @@ export function liveOf(p: PhoneData, devices: Record<string, Device[]>): { devic
   const list = devices[p.computerId]
   if (!list) return { status: 'Computer offline' }
   const d = list.find((x) => (p.serial && x.serial === p.serial) || (p.avd && x.avd === p.avd))
-  if (!d) return { status: p.state === 'paused' ? 'Paused (saved)' : 'Stopped' }
+  // An emulator phone that was just started is not visible to ADB for its first moments.
+  if (!d) return { status: p.state === 'paused' ? 'Paused (saved)' : p.state === 'running' && p.avd ? 'Starting' : 'Stopped' }
   if (d.state !== 'device') return { device: d, status: 'Starting' }
   return { device: d, status: d.booted === false ? 'Booting' : 'Running' }
 }
@@ -146,7 +147,7 @@ export function PhonesScreen() {
                   <td className="cr-muted">{(groups.items ?? []).find((g) => g.id === p.data.groupId)?.name ?? ''} {(p.data.tags ?? []).map((t) => <span key={t} className="cr-tag">{t}</span>)}</td>
                   <td><Pill s={live.status} /></td>
                   <td className="cr-row-actions">
-                    {live.status === 'Running' ? <button className="cr-icon-btn" title="Stop and save" onClick={() => stop(p)}><StopIcon size={13} /></button> : <button className="cr-icon-btn" title="Start" onClick={() => start(p)}><Play size={13} /></button>}
+                    {live.status === 'Running' || live.status === 'Booting' || (live.status === 'Starting' && live.device) ? <button className="cr-icon-btn" title="Stop and save" onClick={() => stop(p)}><StopIcon size={13} /></button> : <button className="cr-icon-btn" title="Start" onClick={() => start(p)}><Play size={13} /></button>}
                     <button className="cr-icon-btn" title="Open" onClick={() => setOpen(p)}><Monitor size={13} /></button>
                     <button className="cr-icon-btn" title="Rename" onClick={() => { const n = prompt('New name', p.name); if (n) void phones.update(p.id, { name: n }) }}><Pencil size={13} /></button>
                     <button className="cr-icon-btn" title="Duplicate" onClick={() => void phones.duplicate(p.id)}><Copy size={13} /></button>
@@ -250,8 +251,8 @@ function PhoneDetail({ phone, live, onBack, onSave, groups }: { phone: Item<Phon
           </div>}
           {cid && phone.data.avd && <div className="cr-card cr-prose">
             <p><b>Backup</b> copies the whole emulator phone (apps and data) on your computer. Stop the phone first.</p>
-            <button className="cr-btn" onClick={() => link.request(cid, 'phone.backup', { avd: phone.data.avd }).then(() => alert('Backup saved on your computer.'), (e) => alert(e.message))}><Archive size={13} /> Back up</button>{' '}
-            <button className="cr-btn" onClick={() => confirmAction('Replace this phone with its last backup?') && link.request(cid, 'phone.restore', { avd: phone.data.avd }).then(() => alert('Restored.'), (e) => alert(e.message))}><RotateCcw size={13} /> Restore</button>
+            <button className="cr-btn" onClick={() => link.request<{ size: number; path: string }>(cid, 'phone.backup', { avd: phone.data.avd }, undefined, 3_600_000).then((r) => alert(`Backup saved on your computer (${fmtBytes(r.size)}): ${r.path}`), (e) => alert(e.message))}><Archive size={13} /> Back up</button>{' '}
+            <button className="cr-btn" onClick={() => confirmAction('Replace this phone with its last backup?') && link.request(cid, 'phone.restore', { avd: phone.data.avd }, undefined, 3_600_000).then(() => alert('Restored from the backup. Start the phone to use it.'), (e) => alert(e.message))}><RotateCcw size={13} /> Restore</button>
           </div>}
         </div>
       </div>

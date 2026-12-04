@@ -133,3 +133,4 @@
 .cr-table td .cr-link svg,.cr-table td span svg{vertical-align:-2px}
 .cr-term form{display:flex;gap:8px;align-items:center}.cr-term form input{flex:1;min-width:0}
 .cr-sync-grid>*{min-width:0}.cr-sync .cr-table{display:block;overflow-x:auto}.cr-sync .cr-table td{word-break:break-word}
+.cr-grid3>*{min-width:0}.cr-grid3 input{width:100%;min-width:0;box-sizing:border-box}

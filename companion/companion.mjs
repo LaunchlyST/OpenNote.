@@ -15,8 +15,8 @@
  * virtual phones: Android SDK emulator + a system image (Android Studio installs
  * both). Settings live in ~/.desknoty-companion (readable by you only).
  */
-import { execFile, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, cpSync, readdirSync } from 'node:fs'
+import { execFile, execFileSync, spawn } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, openSync, statSync, readSync, writeSync, closeSync, ftruncateSync, statfsSync, renameSync } from 'node:fs'
 import { tmpdir, homedir, hostname, cpus, totalmem, freemem, loadavg, platform, release } from 'node:os'
 import { join, basename } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -56,6 +56,8 @@ function tool(name) {
   return p && existsSync(p) ? p : name // fall back to PATH
 }
 const avdHome = () => process.env.ANDROID_AVD_HOME ?? join(homedir(), '.android', 'avd')
+/** avdmanager (Java) and the emulator must agree on where phone profiles live, whatever HOME says. */
+const sdkEnv = () => ({ ...process.env, ANDROID_AVD_HOME: avdHome(), ANDROID_SDK_ROOT: sdkRoot() ?? process.env.ANDROID_SDK_ROOT ?? '' })
 
 /* ---------------- safe argument checks ---------------- */
 const SERIAL = /^[A-Za-z0-9._:-]{1,64}$/
@@ -96,21 +98,31 @@ async function devices() {
     }
   } catch (e) { return { devices: [], avds: [], error: `adb not found or not working: ${e.message.split('\n')[0]}` } }
   let avds = []
-  try { avds = (await run(tool('emulator'), ['-list-avds'], { timeout: 20_000 })).stdout.split('\n').map((s) => s.trim()).filter((s) => AVD.test(s)) } catch { /* no emulator installed */ }
+  try { avds = (await run(tool('emulator'), ['-list-avds'], { timeout: 20_000, env: sdkEnv() })).stdout.split('\n').map((s) => s.trim()).filter((s) => AVD.test(s)) } catch { /* no emulator installed */ }
   return { devices: out, avds }
 }
 
 const running = new Map() // avd -> child process
+let accel = null // cached result of `emulator -accel-check`
+async function hasAccel() {
+  if (accel === null) { try { const { stdout } = await run(tool('emulator'), ['-accel-check'], { timeout: 60_000 }); accel = /is installed and usable|is usable/i.test(stdout) } catch { accel = false } }
+  return accel
+}
 async function phoneStart(a) {
   const avd = String(a?.avd ?? '')
   if (!AVD.test(avd)) throw new Error('Unknown phone profile.')
   if (running.has(avd)) return { started: false, note: 'Already running.' }
   const args = ['-avd', avd, '-no-boot-anim', '-netdelay', 'none', '-netspeed', 'full']
   if (a?.headless !== false) args.push('-no-window')
-  const child = spawn(tool('emulator'), args, { stdio: 'ignore', detached: false })
+  const fast = await hasAccel()
+  // Without hardware acceleration (no KVM / Hyper-V / HAXM) the emulator can still run x86 images, very slowly.
+  if (!fast) args.push('-accel', 'off', '-gpu', 'swiftshader_indirect')
+  const logFile = join(HOME, 'logs', `${avd}.log`); mkdirSync(join(HOME, 'logs'), { recursive: true })
+  const out = openSync(logFile, 'a')
+  const child = spawn(tool('emulator'), args, { stdio: ['ignore', out, out], detached: false, env: fast ? sdkEnv() : { ...sdkEnv(), ANDROID_I_WANT_MY_TCG: 'yes' } })
   running.set(avd, child)
-  child.on('exit', () => running.delete(avd))
-  return { started: true, note: 'Starting. It appears in the device list once Android has booted.' }
+  child.on('exit', (code) => { running.delete(avd); log(`Phone ${avd} exited (${code}). Log: ${logFile}`) })
+  return { started: true, note: fast ? 'Starting. It appears in the device list once Android has booted.' : 'Starting without hardware acceleration: switch on virtualisation (Hyper-V / Windows Hypervisor Platform, or KVM on Linux) for full speed. Booting can take many minutes.' }
 }
 async function phoneStop(a) {
   const serial = serialOf(a)
@@ -124,7 +136,8 @@ async function phoneCreate(a) {
   if (!AVD.test(name)) throw new Error('Profile names can use letters, numbers, dots, dashes and underscores.')
   const image = String(a?.image ?? '')
   if (!/^system-images;[\w.-]+;[\w.-]+;[\w.-]+$/.test(image)) throw new Error('Pick an installed Android system image.')
-  await run(tool('avdmanager'), ['create', 'avd', '-n', name, '-k', image, '-d', 'pixel', '--force'], { timeout: 120_000, input: 'no\n' })
+  mkdirSync(avdHome(), { recursive: true })
+  await run(tool('avdmanager'), ['create', 'avd', '-n', name, '-k', image, '-d', 'pixel', '--force'], { timeout: 180_000, env: sdkEnv() })
   const cfg = join(avdHome(), `${name}.avd`, 'config.ini')
   const set = { 'hw.cpu.ncore': int(a.cores ?? 2, 1, 16), 'hw.ramSize': int(a.ramMb ?? 2048, 1024, 16384), 'disk.dataPartition.size': `${int(a.storageGb ?? 8, 2, 256)}G`,
     'hw.lcd.width': int(a.width ?? 1080, 320, 2160), 'hw.lcd.height': int(a.height ?? 1920, 480, 3840), 'hw.lcd.density': int(a.dpi ?? 420, 120, 640),
@@ -141,13 +154,54 @@ async function systemImages() {
   for (const api of readdirSync(base)) for (const tag of readdirSync(join(base, api))) for (const abi of readdirSync(join(base, api, tag))) out.push(`system-images;${api};${tag};${abi}`)
   return out
 }
+/**
+ * Copies a phone's folder without filling in the empty parts of its disk images:
+ * an 8 GB data disk that holds 400 MB stays about 400 MB. Zero blocks become holes.
+ */
+function copySparse(src, dst) {
+  mkdirSync(dst, { recursive: true })
+  for (const e of readdirSync(src, { withFileTypes: true })) {
+    const from = join(src, e.name), to = join(dst, e.name)
+    if (e.isDirectory()) { copySparse(from, to); continue }
+    if (!e.isFile() || e.name.endsWith('.lock')) continue
+    const size = statSync(from).size
+    rmSync(to, { force: true })
+    const out = openSync(to, 'w')
+    if (platform() === 'win32') { try { execFileSync('fsutil', ['sparse', 'setflag', to], { stdio: 'ignore' }) } catch { /* zeros are written out instead */ } }
+    const inp = openSync(from, 'r'); const buf = Buffer.alloc(1 << 20)
+    try {
+      for (let pos = 0; pos < size;) {
+        const n = readSync(inp, buf, 0, buf.length, pos)
+        if (!n) break
+        if (!isZero(buf, n)) writeSync(out, buf, 0, n, pos)
+        pos += n
+      }
+      ftruncateSync(out, size)
+    } finally { closeSync(inp); closeSync(out) }
+  }
+}
+function isZero(b, n) { for (let i = 0; i < n; i += 8) { if (n - i >= 8 ? b.readBigUInt64LE(i) !== 0n : b.subarray(i, n).some((x) => x)) return false } return true }
+/** Bytes a folder really occupies on disk (sparse holes excluded where the OS reports blocks). */
+function usedBytes(dir) {
+  let t = 0
+  for (const e of readdirSync(dir, { withFileTypes: true })) { const p = join(dir, e.name); if (e.isDirectory()) t += usedBytes(p); else if (e.isFile()) { const st = statSync(p); t += st.blocks ? st.blocks * 512 : st.size } }
+  return t
+}
 function phoneBackup(a, restore) {
   const avd = String(a?.avd ?? ''); if (!AVD.test(avd)) throw new Error('Unknown phone profile.')
   if (running.has(avd)) throw new Error('Stop the phone first.')
   const src = join(avdHome(), `${avd}.avd`); const dst = join(HOME, 'backups', `${avd}.avd`)
-  if (restore) { if (!existsSync(dst)) throw new Error('No backup for this phone yet.'); cpSync(dst, src, { recursive: true }) }
-  else { mkdirSync(join(HOME, 'backups'), { recursive: true }); cpSync(src, dst, { recursive: true }) }
-  return { ok: true, path: restore ? src : dst }
+  if (!existsSync(src)) throw new Error('That phone profile is not on this computer.')
+  const [from, to] = restore ? [dst, src] : [src, dst]
+  if (restore && !existsSync(dst)) throw new Error('No backup for this phone yet.')
+  mkdirSync(join(HOME, 'backups'), { recursive: true })
+  const need = usedBytes(from); const free = statfsSync(restore ? avdHome() : join(HOME, 'backups'))
+  if (free.bavail * free.bsize < need * 1.1) throw new Error(`Not enough free disk space: ${(need / 1e9).toFixed(1)} GB needed.`)
+  // Copy to a temporary folder first, so a failed copy never leaves a half-written phone.
+  const tmp = `${to}.partial`; rmSync(tmp, { recursive: true, force: true })
+  copySparse(from, tmp)
+  rmSync(to, { recursive: true, force: true }); renameSync(tmp, to)
+  return { ok: true, path: to, size: usedBytes(to), at: new Date().toISOString() }
 }
 
 /* ---------------- streaming ---------------- */
@@ -302,7 +356,7 @@ async function handleNow(ws, msg, body) {
   const a = msg.args ?? {}
   switch (msg.op) {
     case 'devices': return { ...(await devices()), images: await systemImages() }
-    case 'system.info': return { os: `${platform()} ${release()}`, host: hostname(), cpus: cpus().length, cpuModel: cpus()[0]?.model ?? '', totalMem: totalmem(), freeMem: freemem(), load: loadavg(), version: VERSION, sdk: sdkRoot(), shell: allowShell(), mirror: scrcpyAvailable(), chrome: Boolean(chromePath()), running: [...running.keys()] }
+    case 'system.info': return { os: `${platform()} ${release()}`, host: hostname(), cpus: cpus().length, cpuModel: cpus()[0]?.model ?? '', totalMem: totalmem(), freeMem: freemem(), load: loadavg(), version: VERSION, sdk: sdkRoot(), shell: allowShell(), mirror: scrcpyAvailable(), chrome: Boolean(chromePath()), running: [...running.keys()], acceleration: accel }
     case 'adb.connect': { const h = String(a.host ?? ''); if (!/^[\w.-]{1,100}:\d{2,5}$/.test(h)) throw new Error('Use host:port.'); const { stdout } = await run(tool('adb'), ['connect', h], { timeout: 20_000 }); return { result: stdout.trim() } }
     case 'phone.create': return phoneCreate(a)
     case 'phone.start': return phoneStart(a)

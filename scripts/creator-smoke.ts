@@ -97,14 +97,27 @@ try {
   check('a wrong companion key is refused', (await wsOpen('/api/creator/ws/companion', { Authorization: 'Bearer nope' })) === 401)
   check('a Free browser cannot open the live link', (await wsOpen('/api/creator/ws/browser', { Cookie: free.cookies })) === 403)
   const comp = await wsOpen('/api/creator/ws/companion', { Authorization: `Bearer ${paired.json.token}` }) as WebSocket
-  comp.on('message', (m) => { const x = JSON.parse(String(m)); comp.send(JSON.stringify({ t: 'res', id: x.id, to: x.from, ok: true, data: { echo: x.op } })) })
+  const compSeen: any[] = []
+  comp.on('message', (m) => { const x = JSON.parse(String(m)); compSeen.push(x); if (x.t === 'req') comp.send(JSON.stringify({ t: 'res', id: x.id, to: x.from, ok: true, data: { echo: x.op } })) })
   const brA = await wsOpen('/api/creator/ws/browser', { Cookie: a.cookies }) as WebSocket
   const brB = await wsOpen('/api/creator/ws/browser', { Cookie: b.cookies }) as WebSocket
-  const ask = (ws: WebSocket, op: string) => new Promise<any>((res) => { const id = Math.random().toString(36); ws.on('message', (m) => { const x = JSON.parse(String(m)); if (x.id === id) res(x) }); ws.send(JSON.stringify({ t: 'req', id, computerId: paired.json.computerId, op, args: {} })); setTimeout(() => res(null), 3000) })
+  const ask = (ws: WebSocket, op: string, args: Record<string, unknown> = {}) => new Promise<any>((res) => { const id = Math.random().toString(36); ws.on('message', (m) => { const x = JSON.parse(String(m)); if (x.id === id) res(x) }); ws.send(JSON.stringify({ t: 'req', id, computerId: paired.json.computerId, op, args })); setTimeout(() => res(null), 3000) })
   check('the owner reaches their computer', (await ask(brA, 'system.info'))?.data?.echo === 'system.info')
   check('another account cannot reach it', (await ask(brB, 'system.info'))?.error === 'That computer is offline.')
   check('commands outside the allowed list are dropped', (await ask(brA, 'shell.anything')) === null)
-  comp.close(); brA.close(); brB.close()
+  // Phase 3 operations pass the allow-list
+  const p3 = ['mirror.start', 'mirror.touch', 'apps.details', 'app.uninstall', 'files.list', 'files.upload', 'net.info', 'net.repair', 'adb.shell', 'adb.logcat', 'clipboard.get']
+  const p3ok = await Promise.all(p3.map(async (op) => (await ask(brA, op, { serial: 'emulator-5554' }))?.data?.echo === op))
+  check('Phase 3 operations reach the computer', p3ok.every(Boolean), p3.filter((_, i) => !p3ok[i]).join(','))
+  check('another account cannot run a shell on it', (await ask(brB, 'adb.shell', { serial: 'x', command: 'id' }))?.error === 'That computer is offline.')
+  await ask(brA, 'adb.shell', { serial: 'emulator-5554', command: 'pm list packages -3' })
+  await new Promise((r) => setTimeout(r, 300))
+  const acts2 = (await req('GET', '/api/creator/activity', undefined, a.cookies)).json.items as any[]
+  check('shell commands are written to the activity log', acts2.some((x) => x.action === 'phone.adb.shell' && x.detail.includes('pm list packages -3')))
+  check('touch and screen reads are not logged', !acts2.some((x) => /mirror\.touch|apps\.details|files\.list/.test(x.action)))
+  brA.close(); await new Promise((r) => setTimeout(r, 400))
+  check('closing a browser tab tells the computer to stop its streams', compSeen.some((x) => x.t === 'viewer.gone'))
+  comp.close(); brB.close()
   await req('DELETE', `/api/creator/computers/${paired.json.computerId}`, undefined, a.cookies)
   check('a disconnected computer\'s key stops working', (await wsOpen('/api/creator/ws/companion', { Authorization: `Bearer ${paired.json.token}` })) === 401)
 

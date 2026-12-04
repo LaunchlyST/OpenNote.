@@ -33,8 +33,9 @@ class Reader {
   }
 }
 
-async function connectTo(port, first) {
-  for (let i = 0; i < 100; i++) {
+async function connectTo(port, first, gone = () => false) {
+  // Slow phones (no hardware acceleration) can take many seconds to start the server.
+  for (let i = 0; i < 450 && !gone(); i++) {
     const sock = await new Promise((res) => { const s = createConnection(port, '127.0.0.1'); s.once('connect', () => res(s)); s.once('error', () => res(null)) })
     if (sock) {
       const r = new Reader(sock)
@@ -61,7 +62,7 @@ export class ScrcpySession {
     const args = ['app_process', '/', 'com.genymobile.scrcpy.Server', SERVER_VERSION, `scid=${scid}`, 'log_level=warn',
       'tunnel_forward=true', `audio=${audio}`, 'control=true', 'send_device_meta=false', 'cleanup=true', 'stay_awake=false', 'power_off_on_close=false',
       `max_size=${this.maxSize}`, `video_bit_rate=${this.bitRate}`, `max_fps=${this.maxFps}`, 'video_codec=h264', 'video_codec_options=i-frame-interval:int=2',
-      ...(audio ? ['audio_codec=opus', 'audio_bit_rate=128000'] : [])]
+      ...(audio ? ['audio_codec=opus', 'audio_bit_rate=128000', ...(this.audioSource ? [`audio_source=${this.audioSource}`] : [])] : [])]
     // `exec` keeps the shell's PID, so stop() can end the server on the phone even if the adb link is gone.
     this.proc = spawn(this.adbPath, ['-s', this.serial, 'shell', `echo PID:$$; export CLASSPATH=${REMOTE}; exec ${args.join(' ')}`], { stdio: ['ignore', 'pipe', 'pipe'] })
     this.proc.stdout.on('data', (d) => { const m = String(d).match(/PID:(\d+)/); if (m) this.pid = Number(m[1]) })
@@ -69,7 +70,7 @@ export class ScrcpySession {
     this.proc.on('exit', () => { if (this.alive) this.stop(this.err.trim().split('\n').pop() || 'The video service stopped.') })
 
     let video
-    try { video = await connectTo(this.port, true) } catch (e) { this.stop('stopped'); throw new Error(`${e.message} ${this.err.trim().split('\n').pop() ?? ''}`.trim()) }
+    try { video = await connectTo(this.port, true, () => this.proc.exitCode !== null) } catch (e) { this.stop('stopped'); throw new Error(`${e.message} ${this.err.trim().split('\n').pop() ?? ''}`.trim()) }
     const aud = audio ? await connectTo(this.port, false) : null
     const ctrl = await connectTo(this.port, false)
     this.socks = [video.sock, aud?.sock, ctrl.sock].filter(Boolean)
@@ -102,7 +103,12 @@ export class ScrcpySession {
   async pumpAudio(r) {
     try {
       const id = (await r.read(4)).readUInt32BE(0)
-      if (id === 0 || id === 1) { this.onPacket({ kind: 'audio.off', reason: id === 0 ? 'This phone cannot share its sound (needs Android 11 or newer).' : 'Sound capture failed on the phone.' }, Buffer.alloc(0)); return }
+      if (id === 0 || id === 1) {
+        await sleep(300)
+        const why = (this.err.match(/ERROR: (On Android 11[^\n]*|[^\n]*audio[^\n]*)/i) ?? [])[1]
+        this.audioError = why ?? (id === 0 ? 'This phone cannot share its sound.' : 'Sound capture failed on the phone.')
+        this.onPacket({ kind: 'audio.off', reason: this.audioError }, Buffer.alloc(0)); return
+      }
       for (;;) {
         const h = await r.read(12); const flags = h.readBigUInt64BE(0); const size = h.readUInt32BE(8)
         const data = Buffer.from(await r.read(size))
