@@ -199,6 +199,8 @@ export function phonesEngine({ HOME, sdkRoot, tool, sdkEnv, avdHome, adb, shell,
     const steps = []
     const step = async (name, fn) => { const t = Date.now(); try { const detail = await fn(); steps.push({ name, ok: true, detail: detail ?? '', ms: Date.now() - t }); return true } catch (e) { steps.push({ name, ok: false, detail: String(e.message).split('\n')[0].slice(0, 240), ms: Date.now() - t }); return false } }
     const abis = (await sh(serial, 'getprop ro.product.cpu.abilist')).trim()
+    const up = await sh(serial, 'service check package; service check activity').catch(() => '')
+    if (/not found/.test(up) || !up.trim()) throw new Error('Android on this phone is not responding (its system is restarting or overloaded). Wait for it to finish starting, or stop other phones, then check again.')
     const installed = await step('Installed', async () => {
       const p = await sh(serial, `dumpsys package ${pkg} | grep -E "versionName|primaryCpuAbi" | head -3`)
       if (!p.trim()) throw new Error('Not installed on this phone. Install it from Google Play (Play Store images) or upload its APK.')

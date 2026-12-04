@@ -116,7 +116,7 @@ export function manage({ adb, shell, serialOf, int, allowShell }) {
 
     /* ---------- Network Manager ---------- */
     async 'net.info'(a) {
-      const out = await sh(a, `echo "@ADDR"; ip -o -4 addr show 2>/dev/null; echo "@ROUTE"; ip route 2>/dev/null; echo "@DNS"; getprop net.dns1; getprop net.dns2; echo "@PROXY"; settings get global http_proxy; echo "@WIFI"; settings get global wifi_on; echo "@AIR"; settings get global airplane_mode_on; echo "@CONN"; dumpsys connectivity 2>/dev/null | grep -E "^ *NetworkAgentInfo|Active default network" | head -5`)
+      const out = await sh(a, `echo "@ADDR"; ip -o -4 addr show 2>/dev/null; echo "@ROUTE"; ip route show table all 2>/dev/null | grep "^default"; echo "@DNS"; getprop net.dns1; getprop net.dns2; echo "@PROXY"; settings get global http_proxy; echo "@WIFI"; settings get global wifi_on; echo "@AIR"; settings get global airplane_mode_on; echo "@CONN"; dumpsys connectivity 2>/dev/null | grep -E "^ *NetworkAgentInfo|Active default network" | head -5`)
       const part = (k) => (out.split(`@${k}\n`)[1] ?? '').split('\n@')[0].split('\n').map((s) => s.trim()).filter(Boolean)
       const ifaces = part('ADDR').map((l) => l.match(/^\d+:\s+(\S+)\s+inet\s+(\S+)/)).filter(Boolean).map((m) => ({ name: m[1], address: m[2] })).filter((i) => i.name !== 'lo')
       const routes = part('ROUTE'); const def = routes.find((r) => r.startsWith('default'))
@@ -131,12 +131,15 @@ export function manage({ adb, shell, serialOf, int, allowShell }) {
     async 'net.test'(a) {
       const target = host(a.host ?? 'example.com')
       const run1 = async (label, cmd, ok) => { const t = Date.now(); try { const o = await sh(a, `${cmd} 2>&1`, 20_000); return { label, ok: ok(o), detail: o.trim().split('\n').filter((l) => !/^Warning: time of day/.test(l)).slice(0, 2).join(' · ').slice(0, 200), ms: Date.now() - t } } catch (e) { return { label, ok: false, detail: String(`${e.stdout ?? ''}`.split('\n').find((l) => l && !/^Warning: time of day/.test(l)) ?? 'No answer').slice(0, 200), ms: Date.now() - t } } }
-      const checks = await Promise.all([
-        run1('Reach the internet by IP (8.8.8.8, port 53)', 'nc -z -w 5 8.8.8.8 53 && echo OPEN', (o) => /OPEN/.test(o)),
-        run1(`Look up ${target} (DNS)`, `ping -c 1 -W 2 ${q(target)}`, (o) => /^PING \S+ \(\d+\.\d+\.\d+\.\d+\)/m.test(o)),
-        run1(`Connect to ${target} on the HTTPS port (443)`, `nc -z -w 6 ${q(target)} 443 && echo OPEN`, (o) => /OPEN/.test(o)),
-        run1('Android confirms internet access (its own HTTPS check)', 'dumpsys connectivity | grep -m1 -E "NetworkAgentInfo.*(VALIDATED|PARTIAL_CONNECTIVITY)" || echo NONE', (o) => /&VALIDATED|VALIDATED&|\bVALIDATED\b/.test(o)),
-      ])
+      // One after another: on a busy computer, parallel checks time each other out.
+      const steps = [
+        () => run1('Reach the internet by IP (1.1.1.1)', `printf 'HEAD / HTTP/1.0\\r\\n\\r\\n' | nc -w 8 1.1.1.1 80 | head -1`, (o) => /^HTTP\//m.test(o)),
+        () => run1(`Look up ${target} (DNS)`, `ping -c 1 -W 2 ${q(target)}`, (o) => /^PING \S+ \(\d+\.\d+\.\d+\.\d+\)/m.test(o)),
+        () => run1(`Load a web page from ${target}`, `printf ${q(`HEAD / HTTP/1.0\\r\\nHost: ${target}\\r\\n\\r\\n`)} | nc -w 8 ${q(target)} 80 | head -1`, (o) => /^HTTP\//m.test(o)),
+        () => run1('Android confirms internet access (its own HTTPS check)', 'dumpsys connectivity | grep -m1 -E "NetworkAgentInfo.*(VALIDATED|PARTIAL_CONNECTIVITY)" || echo NONE', (o) => /&VALIDATED|VALIDATED&|\bVALIDATED\b/.test(o)),
+      ]
+      const checks = []
+      for (const f of steps) checks.push(await f())
       if (!checks[1].ok && checks[0].ok) checks[1].detail = `${checks[1].detail} — the phone reaches the internet but cannot look up names. Use "Fix DNS" (fixed DNS servers that stay after restarts).`
       if (checks[2].ok && !checks[3].ok) checks[3].detail = 'Android has not confirmed internet access yet: secure (HTTPS) connections may be intercepted by a proxy, VPN or antivirus on the computer, or the phone\'s clock may be wrong. Open Chrome on the phone to see the exact error.'
       for (const c of checks) if (c.label.startsWith('Android') && c.ok) c.detail = 'Validated'
@@ -160,16 +163,36 @@ export function manage({ adb, shell, serialOf, int, allowShell }) {
      * interface as Android's default network. Needs root on the phone.
      */
     async 'net.repair'(a) {
-      const route = (await sh(a, 'ip route')).split('\n').find((l) => l.startsWith('default'))
-      const m = route?.match(/via (\S+) dev (\S+)/)
-      if (!m) throw new Error('The phone has no network connection at all (no default route).')
+      // Android Emulator phones get internet through a virtual Wi-Fi network called "AndroidWifi". If Android has not joined it, join it.
+      const wifi = await sh(a, 'cmd wifi status 2>/dev/null | head -4').catch(() => '')
+      if (/not connected/i.test(wifi)) {
+        await sh(a, 'svc wifi enable; cmd wifi start-scan').catch(() => {})
+        await sh(a, `su 0 sh -c ${q('cmd wifi connect-network AndroidWifi open')}`).catch(() => {})
+        for (let i = 0; i < 45 && !/^default/m.test(await sh(a, 'ip route show table all 2>/dev/null').catch(() => '')); i++) await new Promise((r) => setTimeout(r, 1000))
+      }
+      // Android 11+ keeps routes in per-network tables, so look in all of them.
+      const routes = await sh(a, 'ip route show table all 2>/dev/null')
+      let m = routes.split('\n').find((l) => l.startsWith('default via') && /\d+\.\d+\.\d+\.\d+ dev (wlan|eth|radio)/.test(l))?.match(/via (\S+) dev (\S+)/)
+      // Android sometimes knows the gateway but the route never reached the kernel (seen on Android 14 emulators): put it back.
+      const conn = await sh(a, 'dumpsys connectivity | grep -m1 -E "NetworkAgentInfo.*0\\.0\\.0\\.0/0"').catch(() => '')
+      const known = conn.match(/0\.0\.0\.0\/0 -> (\d+\.\d+\.\d+\.\d+) (\w+)/)
+      const missing = !m && known
+      if (missing) m = known
+      if (!m) throw new Error('The phone has no network connection at all (Wi-Fi is not connected). Restart the phone; if it persists, check the computer has internet.')
       const [, gw, dev] = m
       if (!/^[\w.-]+$/.test(dev) || !/^[\d.]+$/.test(gw)) throw new Error('Unexpected network settings on the phone.')
-      const want = String(a.dns ?? '').split(',')[0].trim()
-      const dns = (/^(\d{1,3}\.){3}\d{1,3}$/.test(want) ? want : '') || (await sh(a, 'getprop net.dns1')).trim() || gw.replace(/\.\d+$/, '.3')
-      const net = (await sh(a, 'ip -o -4 addr show dev ' + dev)).match(/inet (\S+)/)?.[1]
-      const subnet = net ? net.replace(/\.\d+\//, '.0/') : ''
-      const out = await tryRoot(a, [`ndc network create 100`, `ndc network interface add 100 ${dev}`, `ndc network route add 100 ${dev} 0.0.0.0/0 ${gw}`, subnet ? `ndc network route add 100 ${dev} ${subnet}` : 'true', `ndc resolver setnetdns 100 localdomain ${dns}`, `ndc network default set 100`, `ndc network permission network set NETWORK 100`].join('; '))
+      const want = String(a.dns ?? '').split(',').map((x) => x.trim()).filter((x) => /^(\d{1,3}\.){3}\d{1,3}$/.test(x))
+      const dns = want.length ? want : [(await sh(a, 'getprop net.dns1')).trim() || gw.replace(/\.\d+$/, '.3')]
+      const netId = ((await sh(a, 'dumpsys connectivity | grep -m1 "Active default network"')).match(/network: (\d+)/) ?? [])[1]
+      let out
+      // (Android 10+ no longer lets ndc change DNS; there the emulator's DNS setting, saved per phone, does it on every start.)
+      const subnet4 = gw.replace(/\.\d+$/, '.0/24')
+      if (netId) out = await tryRoot(a, `${missing ? `ndc network route add ${netId} ${dev} ${subnet4}; ndc network route add ${netId} ${dev} 0.0.0.0/0 ${gw}; ` : ''}ndc resolver setnetdns ${netId} "" ${dns.join(' ')} 2>/dev/null; true`)
+      else {
+        const net = (await sh(a, 'ip -o -4 addr show dev ' + dev)).match(/inet (\S+)/)?.[1]
+        const subnet = net ? net.replace(/\.\d+\//, '.0/') : ''
+        out = await tryRoot(a, [`ndc network create 100`, `ndc network interface add 100 ${dev}`, `ndc network route add 100 ${dev} 0.0.0.0/0 ${gw}`, subnet ? `ndc network route add 100 ${dev} ${subnet}` : 'true', `ndc resolver setnetdns 100 localdomain ${dns.join(' ')}`, `ndc network default set 100`, `ndc network permission network set NETWORK 100`].join('; '))
+      }
       const test = await ops['net.test']({ ...a, host: 'example.com' })
       return { log: out.trim().split('\n').slice(-7), checks: test.checks }
     },

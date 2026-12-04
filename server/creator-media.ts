@@ -528,6 +528,30 @@ export function mediaRouter() {
     res.status(202).json({ taskId: id })
   })
 
+  /** Renders a video editor project with FFmpeg on the customer's computer; the result lands in the Media Library. */
+  r.post('/render', E, async (req: CReq, res) => {
+    const u = req.creatorUser!
+    const project = req.body?.project
+    if (!project || typeof project !== 'object' || !Array.isArray(project.tracks)) return void res.status(400).json({ error: 'Nothing to render.' })
+    if (JSON.stringify(project).length > 2_000_000) return void res.status(413).json({ error: 'This project is too large.' })
+    const ids = new Set<string>()
+    for (const t of project.tracks) for (const c of (Array.isArray(t?.clips) ? t.clips : [])) if (typeof c?.mediaId === 'string') ids.add(c.mediaId)
+    if (!ids.size && !project.tracks.some((t: { kind?: string; clips?: unknown[] }) => t?.kind === 'text' && t.clips?.length)) return void res.status(400).json({ error: 'Add at least one clip first.' })
+    for (const id of ids) { const row = await getMedia(u, id); if (!row || row.isFolder) return void res.status(400).json({ error: 'A clip uses a file that is no longer in the Media Library.' }) }
+    const w = Math.round(Number(project.width)), h = Math.round(Number(project.height))
+    if (!(w >= 128 && w <= 3840 && h >= 128 && h <= 3840)) return void res.status(400).json({ error: 'Pick an export size.' })
+    const name = String(req.body?.name ?? 'Video').slice(0, 120)
+    const id = await enqueueJob(u, { title: `Export ${name} (${w}×${h})`, op: 'media.render', args: { project, name, quality: ['small', 'balanced', 'high'].includes(req.body?.quality) ? req.body.quality : 'balanced', folderId: typeof req.body?.folderId === 'string' ? req.body.folderId : null }, heavy: true, maxAttempts: 2, createdBy: req.cw!.actor, computerId: req.body?.computerId })
+    res.status(202).json({ taskId: id })
+  })
+  r.post('/:id/analyze', E, async (req: CReq, res) => {
+    const row = await getMedia(req.creatorUser!, String(req.params.id))
+    if (!row || row.isFolder || row.kind === 'image') return void res.status(404).json({ error: 'Pick a video or audio file.' })
+    const mode = req.body?.mode === 'scenes' ? 'scenes' : 'silence'
+    const id = await enqueueJob(req.creatorUser!, { title: `Find ${mode} in ${row.name}`, op: 'media.analyze', args: { mediaId: row.id, mode }, createdBy: req.cw!.actor, computerId: req.body?.computerId })
+    res.status(202).json({ taskId: id })
+  })
+
   /** Copies media onto phones (Download folder, then a media scan so galleries see it). */
   r.post('/transfer', can('media.view', 'devices.control'), async (req: CReq, res) => {
     const u = req.creatorUser!
