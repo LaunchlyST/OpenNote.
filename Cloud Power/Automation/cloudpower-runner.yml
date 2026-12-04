@@ -1,0 +1,36 @@
+# Copy to .github/workflows/cloudpower-runner.yml in the repo named in the github_actions provider.
+# Runs one Cloud Power task on a GitHub-hosted runner and uploads result.json (incl. measured specs).
+# Use only for CI/automation of that repo (GitHub ToS).
+name: cloudpower-runner
+run-name: "cloudpower ${{ inputs.tag }}"
+on:
+  workflow_dispatch:
+    inputs:
+      command: {description: "JSON list argv", required: true}
+      tag: {description: "Cloud Power task tag", required: true}
+      timeout: {description: "seconds", required: false, default: "600"}
+permissions: {contents: read}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run task
+        env: {CP_CMD: "${{ inputs.command }}", CP_TIMEOUT: "${{ inputs.timeout }}"}
+        run: |
+          cd "Cloud Power"
+          python3 - <<'PY'
+          import json, os, subprocess, time
+          from cloudpower.monitoring.probe import probe
+          t0 = time.time()
+          try:
+              r = subprocess.run(json.loads(os.environ["CP_CMD"]), capture_output=True, text=True, timeout=int(os.environ["CP_TIMEOUT"]))
+              res = {"state": "done" if r.returncode == 0 else "failed", "returncode": r.returncode, "stdout": r.stdout[-200000:], "stderr": r.stderr[-50000:]}
+          except subprocess.TimeoutExpired:
+              res = {"state": "timeout"}
+          res.update(elapsed=time.time() - t0, probe=probe())
+          json.dump(res, open(os.path.join(os.environ["GITHUB_WORKSPACE"], "result.json"), "w"))
+          PY
+      - uses: actions/upload-artifact@v4
+        with: {name: result, path: result.json, retention-days: 1}

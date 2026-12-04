@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cloud Power</title>
+<style>
+:root{--bg:#0e1116;--card:#161b22;--line:#262d36;--ink:#e6edf3;--mute:#8b949e;--ok:#3fb950;--warn:#d29922;--bad:#f85149;--acc:#58a6ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
+header{display:flex;gap:16px;align-items:center;justify-content:space-between;padding:20px 24px;border-bottom:1px solid var(--line)}
+h1{font-size:20px;margin:0}h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute);margin:0 0 12px}
+main{padding:24px;display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px}.wide{grid-column:1/-1}
+.big{font-size:28px;font-weight:600}.mute{color:var(--mute)}.pill{padding:2px 8px;border-radius:99px;font-size:12px;border:1px solid var(--line)}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:8px 6px;border-top:1px solid var(--line);vertical-align:top}th{color:var(--mute);font-weight:500}
+input,button{background:#0b0e13;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font:inherit}button{cursor:pointer}
+.bar{height:6px;background:#0b0e13;border-radius:3px;overflow:hidden;margin-top:8px}.bar i{display:block;height:100%;background:var(--acc)}
+</style></head><body>
+<header><h1>Cloud Power</h1><div><input id="tok" type="password" placeholder="API token" size="22"> <button id="go">Connect</button> <span id="health" class="pill">not connected</span></div></header>
+<main id="m"><div class="card wide mute">Enter a Cloud Power API token. Figures shown here come only from live, verified remote providers — nothing is simulated.</div></main>
+<script>
+const $=s=>document.querySelector(s), GB=b=>(b/2**30).toFixed(1)+' GB', esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+$('#tok').value=sessionStorage.cpTok||'';
+async function load(){
+  const t=$('#tok').value; sessionStorage.cpTok=t;
+  const r=await fetch('/api/status',{headers:{Authorization:'Bearer '+t}});
+  if(!r.ok){$('#health').textContent='unauthorised';$('#health').className='pill bad';return}
+  const s=await r.json(), T=s.totals, H=$('#health');
+  H.textContent=s.health; H.className='pill '+(s.health==='ok'?'ok':s.health==='degraded'?'warn':'bad');
+  const pct=(u,t)=>t?Math.round(100*u/t):0, card=(h,v,sub,p)=>`<div class="card"><h2>${h}</h2><div class="big">${v}</div><div class="mute">${sub}</div>${p!=null?`<div class="bar"><i style="width:${p}%"></i></div>`:''}</div>`;
+  const ramUsed=T.ram_total_bytes-T.ram_available_bytes, diskUsed=T.disk_total_bytes-T.disk_free_bytes;
+  let h=card('CPU cores (verified)',T.cpu_cores,'across online remote workers')+
+   card('RAM',GB(T.ram_available_bytes)+' free',GB(ramUsed)+' used of '+GB(T.ram_total_bytes),pct(ramUsed,T.ram_total_bytes))+
+   card('GPU / VRAM',T.gpus.length?GB(T.vram_bytes):'none',T.gpus.map(esc).join(', ')||'no GPU provider connected')+
+   card('Worker disk',GB(T.disk_free_bytes)+' free',GB(diskUsed)+' used of '+GB(T.disk_total_bytes),pct(diskUsed,T.disk_total_bytes))+
+   card('Cloud storage',GB(s.storage.stored_bytes),GB(s.storage.logical_bytes)+' logical (after dedupe/compression)')+
+   card('Network',GB(T.rx_bytes+T.tx_bytes),'rx '+GB(T.rx_bytes)+' · tx '+GB(T.tx_bytes))+
+   card('Tasks',(s.tasks.running||0)+' running',(s.tasks.queued||0)+' queued · '+(s.tasks.done||0)+' done · '+(s.tasks.failed||0)+' failed')+
+   card('Cost this month','£'+s.cost.this_month.toFixed(2),'cap £'+s.cost.cap+' — '+esc(s.cost.note));
+  h+=`<div class="card wide"><h2>Connected providers</h2><table><tr><th>Provider</th><th>Status</th><th>Stage</th><th>Measured</th><th>Free allowance left</th><th>Restrictions</th></tr>`+
+   s.providers.map(p=>{const m=p.measured||{};return `<tr><td>${esc(p.id)}<div class="mute">${esc(p.type)}</div></td><td class="${p.online?'ok':'bad'}">${p.online?'online':'offline'}${p.error?'<div class="mute">'+esc(p.error)+'</div>':''}</td><td>${esc(p.stage)}</td><td>${m.cpu_cores?`${m.cpu_cores} cores · ${GB(m.ram_total_bytes)} RAM · ${esc(m.hostname)}`:p.verified?'verified':'<span class="mute">not yet measured</span>'}</td><td>${Object.entries(p.remaining).map(([k,v])=>esc(k)+': '+(v==null?'∞':k.includes('bytes')?GB(v):v)).join('<br>')}</td><td class="mute">${esc(p.restrictions)}</td></tr>`}).join('')+`</table>`+
+   (Object.keys(s.unconfigured).length?`<p class="warn">Not connected: ${Object.entries(s.unconfigured).map(([k,v])=>esc(k)+' ('+esc(v)+')').join('; ')}</p>`:'')+`</div>`;
+  $('#m').innerHTML=h;
+}
+$('#go').onclick=load; if($('#tok').value) load(); setInterval(()=>$('#tok').value&&load(),15000);
+</script></body></html>

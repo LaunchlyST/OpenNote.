@@ -1,0 +1,24 @@
+{
+  "limits": {
+    "monthly_spend_cap_gbp": 0,
+    "allow_time_limited_trials": false,
+    "storage_replicas": 1,
+    "max_upload_bytes": 5368709120,
+    "queue_retry_seconds": 60
+  },
+  "providers": [
+    {"id": "oracle-a1", "type": "worker", "enabled": false, "tier": "always_free", "stage": "production",
+     "url": "https://worker1.example.com", "token_env": "CLOUDPOWER_WORKER_ORACLE_TOKEN",
+     "free_quota": {"storage_bytes": 150000000000, "egress_bytes": 10000000000000},
+     "restrictions": "Oracle Always Free: keep instance busy >20% or it may be reclaimed"},
+    {"id": "gh-actions", "type": "github_actions", "enabled": false, "tier": "always_free", "stage": "experimental",
+     "repo": "OWNER/REPO", "workflow": "cloudpower-runner.yml", "ref": "main", "token_env": "CLOUDPOWER_GITHUB_TOKEN",
+     "free_quota": {"minutes": 2000},
+     "documented": {"cpu_cores": 4, "ram_gb": 16, "note": "public repo standard runner"},
+     "restrictions": "CI/automation for the repo only (GitHub ToS)"},
+    {"id": "supabase", "type": "supabase_storage", "enabled": false, "tier": "always_free", "stage": "production",
+     "url": "https://PROJECT.supabase.co", "bucket": "cloudpower", "token_env": "CLOUDPOWER_SUPABASE_SERVICE_KEY",
+     "free_quota": {"storage_bytes": 900000000, "egress_bytes": 4500000000},
+     "restrictions": "Free project pauses after 7 days of inactivity"}
+  ]
+}

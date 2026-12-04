@@ -1,0 +1,4 @@
+.state/
+Configuration/cloudpower.json
+*.env
+__pycache__/

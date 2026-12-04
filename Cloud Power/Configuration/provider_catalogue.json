@@ -1,0 +1,38 @@
+{
+  "_note": "RESEARCH CATALOGUE - documented free allowances as researched Dec 2026 from providers' public pages and the listed GitHub repos. NOT connected, NOT measured. Re-verify terms before use; nothing here is shown on the dashboard as live capacity.",
+  "compute": [
+    {"id": "kaggle", "kind": "notebook", "permanent_free": true, "cpu": "4 vCPU (GPU/CPU sessions); TPU VM v3-8 sessions: 96 vCPU", "ram": "29-32 GB; TPU VM: ~330 GB", "gpu": "NVIDIA P100 16 GB or 2x T4 (2x15 GB)", "tpu": "TPU v3-8, ~20 h/week", "quota": "~30 GPU-h/week, sessions max 9-12 h, 20 GB /kaggle/working output", "persistent": false, "commercial": "Allowed for your own work, but sessions are interactive/batch notebooks - no servers, no mining", "integration": "batch jobs via `kaggle kernels push` (needs Kaggle API token + phone-verified account)", "fit": ["ai_inference", "ai_image", "ai_video", "memory_heavy", "data"]},
+    {"id": "oracle_always_free", "kind": "vm", "permanent_free": true, "cpu": "4 Ampere A1 OCPU (ARM) + 2 AMD micro (1/8 OCPU)", "ram": "24 GB (A1) + 2x1 GB", "gpu": "none", "storage": "200 GB block + 20 GB object", "bandwidth": "10 TB/month egress", "persistent": true, "commercial": "Allowed", "restrictions": "Card needed for identity check (no charge while account stays Always Free / not upgraded). Idle A1 instances can be reclaimed. A1 capacity often unavailable in popular regions.", "integration": "run worker_agent + Caddy/Cloudflare Tunnel; best 24/7 production node", "fit": ["automation", "data", "testing", "memory_heavy", "website_hosting", "storage"]},
+    {"id": "gcp_free_tier", "kind": "vm", "permanent_free": true, "cpu": "1 e2-micro (2 shared vCPU)", "ram": "1 GB", "storage": "30 GB HDD + 5 GB Cloud Storage", "bandwidth": "1 GB/month egress (excl. China/Australia)", "persistent": true, "commercial": "Allowed", "restrictions": "US regions us-west1/us-central1/us-east1 only; billing account required - set budget alerts, never exceed free shapes", "integration": "worker_agent (light automation only)", "fit": ["automation"]},
+    {"id": "github_actions", "kind": "ci", "permanent_free": true, "cpu": "public repo: 4 vCPU per job; private: 2 vCPU", "ram": "16 GB (public) / 8 GB (private)", "storage": "14 GB SSD per job, ephemeral", "quota": "public repos unlimited minutes, 20 concurrent jobs; private (Free plan) 2,000 min/month, 500 MB artifacts", "persistent": false, "commercial": "Allowed for software build/test/deploy automation of the repo. GitHub ToS forbids using Actions as a general compute farm, serverless backend, CDN or for mining.", "integration": "Automation/cloudpower-runner.yml (provider: github_actions)", "fit": ["testing", "automation", "data"]},
+    {"id": "sagemaker_studio_lab", "kind": "notebook", "permanent_free": true, "cpu": "4 vCPU", "ram": "16 GB", "gpu": "NVIDIA T4 16 GB", "quota": "GPU 4 h/session (max 4 h/24 h), CPU 4 h/session (max 8 h/24h), 15 GB persistent", "commercial": "Intended for learning/experimentation", "integration": "manual notebook; no API", "fit": ["ai_inference"]},
+    {"id": "google_colab_free", "kind": "notebook", "permanent_free": true, "gpu": "NVIDIA T4 15 GB (not guaranteed)", "ram": "~12.7 GB", "quota": "dynamic, ~12 h max session", "commercial": "Free tier forbids remote control (SSH, tunnels, remote desktop), file hosting, mining", "integration": "manual only - do NOT run worker_agent/tunnels on it", "fit": ["ai_inference"]},
+    {"id": "cloudflare_workers", "kind": "serverless", "permanent_free": true, "cpu": "10 ms CPU per request", "quota": "100,000 requests/day", "commercial": "Allowed", "integration": "API gateway / webhooks", "fit": ["website_hosting"]},
+    {"id": "boinc", "kind": "volunteer", "permanent_free": true, "note": "BOINC donates YOUR compute to science projects; it does not provide compute to you. Not usable as a resource.", "fit": []},
+    {"id": "aws_free_tier", "kind": "vm", "permanent_free": false, "note": "Since July 2025 new accounts get time-limited credits (6 months) - a trial. Excluded by free-only policy.", "fit": []},
+    {"id": "azure_free", "kind": "vm", "permanent_free": false, "note": "Main VM allowance is 12-month trial. Excluded.", "fit": []}
+  ],
+  "storage": [
+    {"id": "oracle_block", "free_gb": 200, "persistent": true, "notes": "Host SeaweedFS or MinIO on the Always Free VM (counts against the 200 GB)"},
+    {"id": "oracle_object", "free_gb": 20, "persistent": true, "notes": "S3-compatible, 50k API req/month"},
+    {"id": "cloudflare_r2", "free_gb": 10, "egress": "free", "persistent": true, "notes": "S3 API, 1M class-A / 10M class-B ops/month; card on file"},
+    {"id": "backblaze_b2", "free_gb": 10, "persistent": true, "notes": "S3 API; egress free up to 3x stored"},
+    {"id": "idrive_e2", "free_gb": 10, "persistent": true, "notes": "S3 API"},
+    {"id": "supabase_storage", "free_gb": 1, "egress_gb": 5, "persistent": true, "notes": "Already used by Desknoty - keep Cloud Power in its own bucket/project; paused after 7 days inactivity"},
+    {"id": "gcp_cloud_storage", "free_gb": 5, "persistent": true, "notes": "US regions only"},
+    {"id": "github_repos", "free_gb": 0, "notes": "Excluded: repos are not file servers (soft 1 GB/repo, ToS)."},
+    {"id": "personal_drives", "free_gb": 0, "notes": "Google Drive/OneDrive/Terabox personal plans excluded for customer/commercial data per brief."}
+  ],
+  "orchestration_tools": [
+    {"id": "skypilot", "use": "Launch jobs across clouds incl. Kaggle-like/Oracle (OCI supported); optional layer above Cloud Power workers"},
+    {"id": "ray", "use": "Distribute Python workloads across several worker VMs once >1 Oracle/GCP node exists"},
+    {"id": "rclone", "use": "Sync/mount any of the S3-compatible free buckets; good for bulk transfers"},
+    {"id": "seaweedfs", "use": "Self-hosted S3/filer on the Oracle 200 GB block volume"}
+  ],
+  "max_legitimate_free_totals": {
+    "persistent_24x7": "~4 ARM cores + 2 tiny VMs, ~26 GB RAM, ~245 GB block/object storage, 10 TB/month egress (Oracle) + GCP e2-micro",
+    "ephemeral_burst": "Kaggle TPU VM sessions: 96 vCPU / ~330 GB RAM (time-limited); Kaggle 2x T4 = 30 GB VRAM; GitHub Actions 4 vCPU/16 GB per job (CI use only)",
+    "storage_total": "~255 GB permanent free object/block storage across providers - the 1 TB target is NOT legitimately reachable on permanent free plans",
+    "gpu_vram_96gb": "NOT reachable for free. Max free GPU VRAM is ~32 GB (Kaggle 2x T4), session-limited."
+  }
+}
