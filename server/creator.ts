@@ -320,7 +320,15 @@ const OPS = new Set([
   'stream.start', 'stream.stop', 'stream.quality', 'input.tap', 'input.swipe', 'input.text', 'input.key',
   'apk.install', 'apps.list', 'app.launch', 'screenshot', 'file.push', 'clipboard.set', 'clipboard.get',
   'browser.start', 'browser.stop', 'browser.list', 'system.info', 'record.start', 'record.stop', 'adb.connect',
+  // Phase 3: fast mirroring, App / File / Network managers, ADB tools
+  'mirror.start', 'mirror.stop', 'mirror.touch', 'mirror.scroll', 'mirror.text', 'mirror.key',
+  'apps.details', 'app.info', 'app.uninstall', 'app.clear', 'app.stop', 'app.disable', 'app.enable', 'app.apk', 'url.open',
+  'files.list', 'files.pull', 'files.upload', 'files.mkdir', 'files.rename', 'files.delete', 'files.storage',
+  'net.info', 'net.test', 'net.proxy', 'net.wifi', 'net.airplane', 'net.repair',
+  'adb.shell', 'adb.logcat', 'adb.logcat.clear', 'adb.props', 'adb.reboot',
 ])
+/** Read-only or high-frequency operations that are not written to the activity log. */
+const QUIET = /^(input\.|stream\.|mirror\.(touch|scroll|text|key)$|devices$|system\.info$|apps\.details$|app\.info$|files\.(list|storage)$|net\.info$|adb\.(logcat|props)$|clipboard\.get$)/
 
 export function attachCreatorSockets(server: Server) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 300 * 1024 * 1024 })
@@ -364,10 +372,18 @@ function onBrowser(ws: WebSocket, userId: string) {
       const len = Buffer.alloc(4); len.writeUInt32BE(header.length)
       c.ws.send(Buffer.concat([len, header, buf.subarray(4 + buf.readUInt32BE(0))]), { binary: true })
     } else c.ws.send(JSON.stringify({ ...msg, from: peer.id }))
-    if (!msg.op.startsWith('input.') && !msg.op.startsWith('stream.') && msg.op !== 'devices' && msg.op !== 'system.info')
-      void logActivity(userId, `phone.${msg.op}`, String(msg.args?.serial ?? ''), `computer ${msg.computerId.slice(0, 8)}`)
+    if (!QUIET.test(msg.op)) {
+      const a = msg.args as Record<string, unknown> | undefined
+      // adb.shell keeps the command (not its output) in the audit log; paths and app ids are logged too.
+      const what = [a?.pkg, a?.path, msg.op === 'adb.shell' ? String(a?.command ?? '').slice(0, 200) : undefined].filter(Boolean).join(' ')
+      void logActivity(userId, `phone.${msg.op}`, String(a?.serial ?? ''), `computer ${msg.computerId.slice(0, 8)}${what ? ` · ${what}` : ''}`)
+    }
   })
-  ws.on('close', () => hub.browsers.delete(peer.id))
+  ws.on('close', () => {
+    hub.browsers.delete(peer.id)
+    // Tell this user's computers the viewer has gone, so they stop streaming to it.
+    for (const c of hub.companions.values()) if (c.userId === userId && c.ws.readyState === WebSocket.OPEN) c.ws.send(JSON.stringify({ t: 'viewer.gone', from: peer.id }))
+  })
 }
 
 function onCompanion(ws: WebSocket, userId: string, computerId: string) {

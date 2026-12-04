@@ -63,6 +63,9 @@ export function useAutosave<T>(value: T, save: (v: T) => Promise<unknown>, enabl
 
 export interface Device { serial: string; state: string; model: string; android?: string; abi?: string; size?: string; booted?: boolean; avd?: string }
 export interface FrameEvent { serial: string; w: number; h: number; q: number; ms: number; url: string }
+/** One packet of the fast (H.264 / Opus) mirror. kind: config | key | delta | audio.config | audio | audio.off */
+export interface MirrorPacket { serial: string; kind: string; pts?: number; w?: number; h?: number; reason?: string; bytes: Uint8Array }
+export interface LinkEvent { t: string; serial?: string; reason?: string; computerId?: string }
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }
 type FileResult = { blob: Blob; name: string; type: string }
 
@@ -71,6 +74,8 @@ class CompanionLink {
   online = new Set<string>()
   private pending = new Map<string, Pending>()
   private frameSubs = new Set<(f: FrameEvent) => void>()
+  private mirrorSubs = new Set<(p: MirrorPacket) => void>()
+  private eventSubs = new Set<(e: LinkEvent) => void>()
   private stateSubs = new Set<() => void>()
   private queue: Array<string | ArrayBuffer> = []
   private retry = 1000
@@ -92,6 +97,9 @@ class CompanionLink {
           const url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }))
           for (const s of this.frameSubs) s({ serial: h.serial, w: h.w, h: h.h, q: h.q, ms: h.ms, url })
           setTimeout(() => URL.revokeObjectURL(url), 5000)
+        } else if (h.t === 'v') {
+          const p: MirrorPacket = { serial: h.serial, kind: h.kind, pts: h.pts, w: h.w, h: h.h, reason: h.reason, bytes: bytes.slice() }
+          for (const s of this.mirrorSubs) s(p)
         } else if (h.t === 'res') this.settle(h.id, h.ok, { blob: new Blob([bytes], { type: h.file?.type }), name: h.file?.name, type: h.file?.type }, h.error)
         return
       }
@@ -99,6 +107,7 @@ class CompanionLink {
       if (m.t === 'hello') { this.online = new Set(m.computers); this.emit() }
       else if (m.t === 'computer') { if (m.online) this.online.add(m.computerId); else this.online.delete(m.computerId); this.emit() }
       else if (m.t === 'res') this.settle(m.id, m.ok, m.data, m.error)
+      else for (const s of this.eventSubs) s(m)
     }
   }
   private settle(id: string, ok: boolean, data: unknown, error?: string) {
@@ -121,6 +130,8 @@ class CompanionLink {
   }
   requestFile(computerId: string, op: string, args: Record<string, unknown>) { return this.request<FileResult>(computerId, op, args) }
   onFrame(fn: (f: FrameEvent) => void) { this.frameSubs.add(fn); return () => { this.frameSubs.delete(fn) } }
+  onMirror(fn: (p: MirrorPacket) => void) { this.mirrorSubs.add(fn); return () => { this.mirrorSubs.delete(fn) } }
+  onEvent(fn: (e: LinkEvent) => void) { this.eventSubs.add(fn); return () => { this.eventSubs.delete(fn) } }
   onState(fn: () => void) { this.stateSubs.add(fn); return () => { this.stateSubs.delete(fn) } }
   private emit() { for (const s of this.stateSubs) s() }
 }

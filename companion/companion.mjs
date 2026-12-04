@@ -23,11 +23,13 @@ import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
 import WebSocket from 'ws'
 import sharp from 'sharp'
+import { manage } from './manage.mjs'
+import { ScrcpySession, scrcpyAvailable } from './scrcpy.mjs'
 
 const run = promisify(execFile)
 const HOME = join(homedir(), '.desknoty-companion')
 const CONFIG = join(HOME, 'config.json')
-const VERSION = '0.1.0'
+const VERSION = '0.3.0'
 mkdirSync(HOME, { recursive: true, mode: 0o700 })
 
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a)
@@ -63,6 +65,10 @@ const int = (v, lo, hi) => { const n = Math.round(Number(v)); if (!Number.isFini
 function serialOf(a) { if (!SERIAL.test(String(a?.serial ?? ''))) throw new Error('Unknown phone.'); return a.serial }
 const adb = (serial, ...args) => run(tool('adb'), ['-s', serial, ...args], { maxBuffer: 64 * 1024 * 1024, timeout: args[0] === 'install' || args[0] === 'push' ? 900_000 : 120_000 })
 /** `input text` runs through the phone's shell: escape everything that is not a letter or digit. */
+/** One command string for the phone's own shell (callers quote their arguments). */
+const shell = (serial, cmd, timeout = 120_000) => run(tool('adb'), ['-s', serial, 'shell', cmd], { maxBuffer: 64 * 1024 * 1024, timeout })
+const allowShell = () => readConfig().allowShell !== false && !process.argv.includes('--no-shell')
+const info = new Map() // serial -> { android, size: [w, h] }
 const inputText = (t) => String(t).slice(0, 2000).replace(/[^A-Za-z0-9]/g, (ch) => (ch === ' ' ? '%s' : `\\${ch}`))
 
 /* ---------------- phones ---------------- */
@@ -80,6 +86,7 @@ async function devices() {
           const val = (k) => (p.match(new RegExp(`^${k}=(.*)$`, 'm')) ?? [])[1]?.trim() ?? ''
           const sizes = [...p.matchAll(/size:\s*(\d+x\d+)/g)].map((m) => m[1])
           Object.assign(d, { android: val('R'), abi: val('A'), size: sizes.pop() ?? '', booted: val('B') === '1' })
+          info.set(d.serial, { android: parseInt(d.android, 10) || 0, size: d.size.split('x').map(Number) })
         } catch { /* still booting */ }
         if (d.serial.startsWith('emulator-')) {
           try { const { stdout: n } = await adb(d.serial, 'emu', 'avd', 'name'); d.avd = n.split('\n')[0].trim() } catch { /* ignore */ }
@@ -221,6 +228,60 @@ function browserStart(a) {
 }
 function browserStop(a) { const c = browsers.get(String(a?.id ?? '')); if (!c) return { stopped: false }; c.kill(); return { stopped: true } }
 
+/* ---------------- fast mirroring (scrcpy: H.264 video, Opus audio, direct control) ---------------- */
+const MIRROR_Q = { low: { maxSize: 480, bitRate: 1_000_000, maxFps: 15 }, medium: { maxSize: 720, bitRate: 3_000_000, maxFps: 30 }, high: { maxSize: 1280, bitRate: 8_000_000, maxFps: 60 } }
+const mirrors = new Map() // serial -> { session, subs: Set<viewer>, quality, audio, waitKey }
+async function androidOf(serial) {
+  if (!info.get(serial)?.android) { const { stdout } = await adb(serial, 'shell', 'getprop ro.build.version.release; wm size'); const sizes = [...stdout.matchAll(/size:\s*(\d+)x(\d+)/g)]; info.set(serial, { android: parseInt(stdout, 10) || 0, size: sizes.length ? [Number(sizes.at(-1)[1]), Number(sizes.at(-1)[2])] : [0, 0] }) }
+  return info.get(serial)
+}
+async function mirrorStart(ws, a, to) {
+  const serial = serialOf(a)
+  if (!scrcpyAvailable()) throw new Error('scrcpy-server is missing from the companion folder.')
+  const quality = MIRROR_Q[a.quality] ? a.quality : 'medium'
+  const wantAudio = Boolean(a.audio)
+  let m = mirrors.get(serial)
+  let carry = []
+  if (m && (m.quality !== quality || (wantAudio && !m.audio))) { carry = [...m.subs]; m.session.stop('restart'); m = null; mirrors.delete(serial) }
+  if (!m) {
+    const { android } = await androidOf(serial)
+    m = { subs: new Set(), quality, audio: wantAudio && android >= 11, waitKey: false }
+    for (const v of carry) m.subs.add(v)
+    m.subs.add(to)
+    const send = (h, data) => {
+      if (ws.readyState !== WebSocket.OPEN) return
+      // Backpressure: when the link is full, drop frames until the next keyframe instead of queueing seconds of video.
+      if (h.kind === 'delta' && (m.waitKey || ws.bufferedAmount > 4_000_000)) { m.waitKey = true; return }
+      if (h.kind === 'key') m.waitKey = false
+      if (h.kind === 'audio' && ws.bufferedAmount > 2_000_000) return
+      for (const v of m.subs) ws.send(frameMsg({ t: 'v', to: v, serial, ...h }, data))
+    }
+    m.session = new ScrcpySession({ adbPath: tool('adb'), serial, android, ...MIRROR_Q[quality], audio: m.audio,
+      onPacket: send,
+      onClipboard: (text) => { const w = m.clipWait; m.clipWait = null; w?.(text) },
+      onEnd: (reason) => { if (mirrors.get(serial) === m) mirrors.delete(serial); if (reason !== 'restart' && reason !== 'stopped') for (const v of m.subs) if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: 'mirror.end', to: v, serial, reason })) } })
+    mirrors.set(serial, m)
+    try { const r = await m.session.start(); return { ...r, quality } } catch (e) { m.session.stop('stopped'); mirrors.delete(serial); throw e }
+  }
+  m.subs.add(to)
+  for (const [h, data] of m.session.backlog()) ws.send(frameMsg({ t: 'v', to, serial, ...h }, data))
+  return { width: m.session.width, height: m.session.height, audio: m.audio, quality }
+}
+function mirrorStop(a, to) {
+  const serial = serialOf(a); const m = mirrors.get(serial); if (!m) return { stopped: false }
+  m.subs.delete(to); if (!m.subs.size) { m.session.stop('stopped'); mirrors.delete(serial) }
+  return { stopped: true }
+}
+/** A browser tab closed: stop everything that was only for it. */
+function viewerGone(v) {
+  log('Viewer closed; stopping its live views')
+  for (const [key, s] of streams) if (key.startsWith(`${v}|`)) s.stop()
+  for (const [serial, m] of mirrors) { m.subs.delete(v); if (!m.subs.size) { m.session.stop('stopped'); mirrors.delete(serial) } }
+}
+const mirrorOf = (a) => { const m = mirrors.get(serialOf(a)); if (!m) throw new Error('The live view of this phone is not running.'); return m }
+/** Normalised (0..1) coordinates → this phone's pixels, so one tap lands in the same place on every phone. */
+async function at(a, nx, ny) { const { size } = await androidOf(serialOf(a)); if (!size[0]) throw new Error('Screen size unknown.'); return [Math.round(Math.min(1, Math.max(0, nx)) * size[0]), Math.round(Math.min(1, Math.max(0, ny)) * size[1])] }
+
 /* ---------------- request handling ---------------- */
 /** Input for one phone runs strictly in order, one command at a time, so fast typing is never reordered or dropped. */
 const inputQueues = new Map()
@@ -231,6 +292,7 @@ function queued(serial, fn) {
   next.finally(() => { if (inputQueues.get(serial) === next) inputQueues.delete(serial) })
   return next
 }
+const ops = manage({ adb, shell, serialOf, int, allowShell })
 async function handle(ws, msg, body) {
   const a = msg.args ?? {}
   if (String(msg.op).startsWith('input.')) return queued(serialOf(a), () => handleNow(ws, msg, body))
@@ -240,7 +302,7 @@ async function handleNow(ws, msg, body) {
   const a = msg.args ?? {}
   switch (msg.op) {
     case 'devices': return { ...(await devices()), images: await systemImages() }
-    case 'system.info': return { os: `${platform()} ${release()}`, host: hostname(), cpus: cpus().length, cpuModel: cpus()[0]?.model ?? '', totalMem: totalmem(), freeMem: freemem(), load: loadavg(), version: VERSION, sdk: sdkRoot(), chrome: Boolean(chromePath()), running: [...running.keys()] }
+    case 'system.info': return { os: `${platform()} ${release()}`, host: hostname(), cpus: cpus().length, cpuModel: cpus()[0]?.model ?? '', totalMem: totalmem(), freeMem: freemem(), load: loadavg(), version: VERSION, sdk: sdkRoot(), shell: allowShell(), mirror: scrcpyAvailable(), chrome: Boolean(chromePath()), running: [...running.keys()] }
     case 'adb.connect': { const h = String(a.host ?? ''); if (!/^[\w.-]{1,100}:\d{2,5}$/.test(h)) throw new Error('Use host:port.'); const { stdout } = await run(tool('adb'), ['connect', h], { timeout: 20_000 }); return { result: stdout.trim() } }
     case 'phone.create': return phoneCreate(a)
     case 'phone.start': return phoneStart(a)
@@ -251,8 +313,8 @@ async function handleNow(ws, msg, body) {
     case 'stream.start': return streamStart(ws, a, msg.from)
     case 'stream.stop': { streams.get(`${msg.from}|${serialOf(a)}`)?.stop(); return { streaming: false } }
     case 'stream.quality': { const s = streams.get(`${msg.from}|${serialOf(a)}`); if (s) { if (a.quality) s.quality = int(a.quality, 20, 90); if (a.width) s.width = int(a.width, 120, 1440); if (a.fps) s.fps = int(a.fps, 1, 30) } return { ok: Boolean(s) } }
-    case 'input.tap': await adb(serialOf(a), 'shell', 'input', 'tap', String(int(a.x, 0, 10000)), String(int(a.y, 0, 10000))); return { ok: true }
-    case 'input.swipe': await adb(serialOf(a), 'shell', 'input', 'swipe', ...[a.x1, a.y1, a.x2, a.y2].map((v) => String(int(v, 0, 10000))), String(int(a.ms ?? 300, 50, 5000))); return { ok: true }
+    case 'input.tap': if (a.nx !== undefined) [a.x, a.y] = await at(a, Number(a.nx), Number(a.ny)); await adb(serialOf(a), 'shell', 'input', 'tap', String(int(a.x, 0, 10000)), String(int(a.y, 0, 10000))); return { ok: true }
+    case 'input.swipe': if (a.nx1 !== undefined) { [a.x1, a.y1] = await at(a, Number(a.nx1), Number(a.ny1)); [a.x2, a.y2] = await at(a, Number(a.nx2), Number(a.ny2)) } await adb(serialOf(a), 'shell', 'input', 'swipe', ...[a.x1, a.y1, a.x2, a.y2].map((v) => String(int(v, 0, 10000))), String(int(a.ms ?? 300, 50, 5000))); return { ok: true }
     case 'input.text': await adb(serialOf(a), 'shell', 'input', 'text', inputText(a.text ?? '')); return { ok: true }
     case 'input.key': await adb(serialOf(a), 'shell', 'input', 'keyevent', String(int(a.code, 0, 400))); return { ok: true }
     case 'apps.list': { const { stdout } = await adb(serialOf(a), 'shell', 'pm', 'list', 'packages', a.all ? '' : '-3'); return { packages: stdout.split('\n').map((l) => l.replace('package:', '').trim()).filter(Boolean).sort() } }
@@ -271,10 +333,18 @@ async function handleNow(ws, msg, body) {
         await adb(serialOf(a), 'push', tmp, `/sdcard/Download/${name}`); return { path: `/sdcard/Download/${name}` }
       } finally { rmSync(tmp, { force: true }) }
     }
+    case 'mirror.start': return mirrorStart(ws, a, msg.from)
+    case 'mirror.stop': return mirrorStop(a, msg.from)
+    case 'mirror.touch': { const m = mirrorOf(a); m.session.touch(int(a.action, 0, 2), int(a.x, 0, 10000), int(a.y, 0, 10000)); return { ok: true } }
+    case 'mirror.scroll': { const m = mirrorOf(a); m.session.scroll(int(a.x, 0, 10000), int(a.y, 0, 10000), Math.max(-1, Math.min(1, Number(a.dy) || 0))); return { ok: true } }
+    case 'mirror.text': { const m = mirrorOf(a); m.session.text(String(a.text ?? '')); return { ok: true } }
+    case 'mirror.key': { const m = mirrorOf(a); m.session.key(int(a.code, 0, 400)); return { ok: true } }
+    case 'clipboard.set': { const m = mirrorOf(a); m.session.setClipboard(String(a.text ?? ''), Boolean(a.paste)); return { ok: true } }
+    case 'clipboard.get': { const m = mirrorOf(a); return { text: await new Promise((res, rej) => { m.clipWait = res; m.session.getClipboard(); setTimeout(() => rej(new Error('The phone did not answer.')), 5000) }) } }
     case 'browser.start': return browserStart(a)
     case 'browser.stop': return browserStop(a)
     case 'browser.list': return { open: [...browsers.keys()] }
-    default: throw new Error('Not supported by this companion version.')
+    default: if (Object.hasOwn(ops, msg.op)) return ops[msg.op](a, body); throw new Error('Not supported by this companion version. Download the latest companion from Creator.')
   }
 }
 
@@ -292,6 +362,7 @@ function connect() {
         if (isBinary) { const n = raw.readUInt32BE(0); msg = JSON.parse(raw.subarray(4, 4 + n).toString('utf8')); body = raw.subarray(4 + n) }
         else msg = JSON.parse(String(raw))
       } catch { return }
+      if (msg.t === 'viewer.gone') { viewerGone(String(msg.from)); return }
       if (msg.t !== 'req') return
       try {
         const data = await handle(ws, msg, body)
@@ -303,6 +374,7 @@ function connect() {
     })
     ws.on('close', (code) => {
       for (const s of streams.values()) s.stop()
+      for (const m of mirrors.values()) m.session.stop('stopped'); mirrors.clear()
       if (code === 4001) { console.error('This computer was disconnected from Creator. Pair it again to reconnect.'); process.exit(1) }
       log(`Connection closed (${code}); retrying in ${delay / 1000}s`)
       setTimeout(open, delay); delay = Math.min(delay * 2, 30_000)

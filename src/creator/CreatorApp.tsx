@@ -4,6 +4,7 @@ import { useRouter } from '../router'
 import { apiUrl } from '../lib/api-base'
 import { Logo } from '../landing/components/primitives'
 import { ALL_MODULES, CREATOR_GROUPS, LIVE_PHASE } from './modules'
+import { SyncScreen, AppsScreen, FilesScreen, NetworkScreen, AdbScreen } from './tools'
 import { CreatorProvider, PhonesScreen, WallScreen, ComputersScreen, ResourcesScreen, GroupsScreen, BrowsersScreen, ActivityScreen } from './screens'
 import { ProjectBar, useProjectId } from './projects'
 import './creator.css'
@@ -110,6 +111,11 @@ export default function CreatorApp() {
           {active.id === 'device-groups' && <GroupsScreen />}
           {active.id === 'browser-profiles' && <BrowsersScreen />}
           {active.id === 'activity-logs' && <ActivityScreen />}
+          {active.id === 'synchronizer' && <SyncScreen />}
+          {active.id === 'application-manager' && <AppsScreen />}
+          {active.id === 'file-manager' && <FilesScreen />}
+          {active.id === 'network-manager' && <NetworkScreen />}
+          {active.id === 'adb' && <AdbScreen />}
         </section>
       </main>
     </div>
@@ -150,7 +156,7 @@ function SettingsPane(p: { dark: boolean; setDark: (v: boolean) => void; collaps
 function Help() {
   return (
     <div className="cr-card cr-prose">
-      <p><b>Phones run on your own computer.</b> The Desknoty Creator desktop companion (phase 3) runs Android emulators on your PC and streams them here, so how many run at once depends on your hardware, not your plan.</p>
+      <p><b>Phones run on your own computer.</b> The Desknoty Creator desktop companion runs Android emulators on your PC and streams them here, so how many run at once depends on your hardware, not your plan.</p>
       <p><b>Social publishing</b> uses each platform's official API and needs their approval before posting works.</p>
       <p>Questions? Use Account → Support in Desknoty.</p>
     </div>

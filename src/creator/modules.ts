@@ -15,6 +15,6 @@ export const CREATOR_GROUPS: CreatorGroup[] = [
 ]
 
 /** Highest finished phase: modules up to this phase are switched on. */
-export const LIVE_PHASE = 2
+export const LIVE_PHASE = 3
 
 export const ALL_MODULES = CREATOR_GROUPS.flatMap((g) => g.items)
