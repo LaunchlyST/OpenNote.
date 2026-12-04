@@ -22,7 +22,8 @@ import { earlyAccessRouter } from './early-access.ts'
 import { launchRouter } from './launch.ts'
 import { sellerRouter, stripeWebhookHandler } from './seller.ts'
 import { productLinksRouter } from './product-links.ts'
-import { creatorRouter } from './creator.ts'
+import { billing, billingRouter, billingWebhookHandler } from './billing.ts'
+import { attachCreatorSockets, companionPairRouter, creatorRouter } from './creator.ts'
 
 // Additive only: adds missing tables/columns (e.g. user.role), never drops data.
 await applyMigrations({ quiet: true })
@@ -92,6 +93,8 @@ app.all('/api/auth/*splat', (req, res) => {
 
 // Stripe signs the raw body, so its webhook is mounted before the JSON parser.
 app.post('/api/stripe/webhook', ...stripeWebhookHandler())
+// Desknoty Pro subscriptions: a separate webhook and secret from seller payments.
+app.post('/api/billing/webhook', ...billingWebhookHandler())
 // Resend delivery events (bounces): raw body, signature checked inside.
 app.post('/api/mail/resend-webhook', express.raw({ type: () => true, limit: '1mb' }), (req, res, next) => { resendWebhook(req, res).catch(next) })
 
@@ -182,16 +185,15 @@ app.use('/api/deploy', deployRouter())
 app.get('/api/plan', requireUser, async (req: AuthedRequest, res) => {
   const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) })
   const plan = planOf(session?.user as { plan?: string })
-  res.set('Cache-Control', 'no-store').json({ plan, name: PLANS[plan].name, features: PLANS[plan].features, proAvailable: PLANS.pro.available })
+  res.set('Cache-Control', 'no-store').json({ plan, name: PLANS[plan].name, features: PLANS[plan].features, proAvailable: billing.configured, billingMode: billing.mode })
 })
 
-// Upgrading is not open: Pro is "coming soon". Any attempt to start a
-// purchase is refused here, whatever the browser sends.
-app.post('/api/billing/checkout', requireUser, (_req, res) => {
-  res.status(403).json({ error: 'Desknoty Pro is coming soon and cannot be purchased yet. You have not been charged.' })
-})
+// Pro checkout, portal and status (Stripe test mode until live is approved).
+// Without a Stripe test key, checkout is refused and nobody can be charged.
+app.use(billingRouter())
 
 // Desknoty Creator: Pro only, checked on the server for every request.
+app.use(companionPairRouter())
 app.use('/api/creator', requirePlan('pro'), creatorRouter())
 
 // Pro-only API surface. Nothing lives here yet; the guard is in place so a
@@ -232,10 +234,12 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   res.status(500).json({ error: 'Something went wrong.' })
 })
 
-app.listen(env.apiPort, () => {
+const httpServer = app.listen(env.apiPort, () => {
   console.log(`OpenNote API listening on http://localhost:${env.apiPort}`)
   console.log(`  Administrators: ${admins.length ? admins.join(', ') : 'none (set ADMIN_EMAILS and verify the address)'}`)
   console.log(`  Email delivery: ${transportName() === 'resend' ? `Resend API (from ${env.resend.from})` : transportName() === 'smtp' ? `SMTP via ${env.smtp.host}:${env.smtp.port}` : transportName() === 'local' ? 'local dev inbox → http://localhost:5173/api/dev/mail' : 'OFF — set SMTP_HOST / RESEND_API_KEY'}`)
   console.log(`  Google sign-in: ${googleConfigured ? 'on' : 'off (set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET)'}`)
   console.log(`  Email verification required: ${requireEmailVerification ? 'yes' : 'no'}`)
 })
+
+attachCreatorSockets(httpServer)

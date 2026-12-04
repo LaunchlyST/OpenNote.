@@ -50,7 +50,7 @@ const BASE = process.env.BASE_PATH ?? '/'
 // (server/). Proxying keeps it same-origin, so the httpOnly session cookie is
 // first-party and the browser never sees a cross-origin request.
 const API_TARGET = `http://localhost:${process.env.API_PORT ?? 3001}`
-const proxy = { '/api': { target: API_TARGET, changeOrigin: false, xfwd: true } }
+const proxy = { '/api': { target: API_TARGET, changeOrigin: false, xfwd: true, ws: true } }
 
 // https://vite.dev/config/
 export default defineConfig({

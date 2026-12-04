@@ -15,6 +15,8 @@
     "test:auth": "tsx scripts/auth-smoke.ts",
     "test:mail": "tsx scripts/mail-smoke.ts",
     "test:api": "tsx scripts/api-smoke.ts",
+    "test:creator": "tsx scripts/creator-smoke.ts",
+    "companion:pack": "node scripts/pack-companion.mjs",
     "test:google": "tsx scripts/google-auth-smoke.ts",
     "test:e2e": "node scripts/e2e-journey.cjs && node scripts/e2e-privacy.cjs && node scripts/e2e-projects.cjs && node scripts/e2e-slot-notes.cjs && node scripts/e2e-grid.cjs && node scripts/e2e-notes-section.cjs && node scripts/e2e-now-line.cjs && node scripts/e2e-settings.cjs && node scripts/e2e-note-cards.cjs && node scripts/e2e-google.cjs",
     "mail:catcher": "tsx scripts/mail-catcher.ts",
@@ -58,7 +60,8 @@
     "react-dom": "^19.2.8",
     "stripe": "^17.7.0",
     "tailwindcss": "^4.3.3",
-    "three": "^0.187.0"
+    "three": "^0.187.0",
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",
@@ -68,8 +71,10 @@
     "@types/pg": "^8.23.1",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.7",
+    "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^6.1.1",
     "concurrently": "^9.2.5",
+    "fflate": "^0.8.3",
     "oxlint": "^1.81.0",
     "tsx": "^4.20.6",
     "typescript": "~6.0.2",

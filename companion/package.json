@@ -1,0 +1,10 @@
+{
+  "name": "desknoty-companion",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Desknoty Creator desktop companion: runs Android phones on your own computer and connects them to your Creator dashboard.",
+  "bin": { "desknoty-companion": "companion.mjs" },
+  "scripts": { "start": "node companion.mjs run" },
+  "dependencies": { "sharp": "^0.34.0", "ws": "^8.18.0" }
+}

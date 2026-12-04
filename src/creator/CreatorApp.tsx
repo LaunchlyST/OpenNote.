@@ -3,7 +3,9 @@ import { ChevronsLeft, ChevronsRight, ArrowLeft, Moon, Sun, Lock } from 'lucide-
 import { useRouter } from '../router'
 import { apiUrl } from '../lib/api-base'
 import { Logo } from '../landing/components/primitives'
-import { ALL_MODULES, CREATOR_GROUPS } from './modules'
+import { ALL_MODULES, CREATOR_GROUPS, LIVE_PHASE } from './modules'
+import { CreatorProvider, PhonesScreen, WallScreen, ComputersScreen, ResourcesScreen, GroupsScreen, BrowsersScreen, ActivityScreen } from './screens'
+import { ProjectBar, useProjectId } from './projects'
 import './creator.css'
 
 type Access = 'loading' | 'ok' | 'signin' | 'upgrade' | 'error'
@@ -15,7 +17,8 @@ export default function CreatorApp() {
   const [access, setAccess] = useState<Access>('loading')
   const [dark, setDark] = useState(() => localStorage.getItem(THEME_KEY) === 'dark')
   const [collapsed, setCollapsed] = useState(() => { const v = localStorage.getItem(COLLAPSE_KEY); return v ? v === '1' : window.innerWidth < 720 })
-  const active = ALL_MODULES.find((x) => x.phase === 1 && path === `/creator/${x.id}`) ?? ALL_MODULES[0]
+  const [projectId, setProjectId] = useProjectId()
+  const active = ALL_MODULES.find((x) => x.phase <= LIVE_PHASE && path === `/creator/${x.id}`) ?? ALL_MODULES[0]
 
   useEffect(() => {
     let alive = true
@@ -53,6 +56,7 @@ export default function CreatorApp() {
   }
 
   return shell(
+    <CreatorProvider projectId={projectId}>
     <div className={`cr-layout${collapsed ? ' cr-collapsed' : ''}`}>
       <aside className="cr-side" aria-label="Creator navigation">
         <div className="cr-side-top">
@@ -66,7 +70,7 @@ export default function CreatorApp() {
             <div key={g.title} className="cr-group">
               {!collapsed && <div className="cr-group-title">{g.title}</div>}
               {g.items.map((it) => {
-                const live = it.phase === 1
+                const live = it.phase <= LIVE_PHASE
                 return (
                   <button
                     key={it.id}
@@ -94,14 +98,22 @@ export default function CreatorApp() {
         </div>
       </aside>
       <main className="cr-main">
-        <header className="cr-head"><h1>{active.label}</h1></header>
-        <section className="cr-body">
+        <header className="cr-head"><h1>{active.label}</h1><ProjectBar projectId={projectId} setProjectId={setProjectId} /></header>
+        <section className="cr-body" key={projectId ?? "none"}>
           {active.id === 'overview' && <Overview />}
           {active.id === 'settings' && <SettingsPane dark={dark} setDark={setDark} collapsed={collapsed} setCollapsed={setCollapsed} />}
           {active.id === 'help-centre' && <Help />}
+          {active.id === 'cloud-phones' && <PhonesScreen />}
+          {active.id === 'device-wall' && <WallScreen />}
+          {active.id === 'connected-computers' && <ComputersScreen />}
+          {active.id === 'computer-resources' && <ResourcesScreen />}
+          {active.id === 'device-groups' && <GroupsScreen />}
+          {active.id === 'browser-profiles' && <BrowsersScreen />}
+          {active.id === 'activity-logs' && <ActivityScreen />}
         </section>
       </main>
-    </div>,
+    </div>
+    </CreatorProvider>,
   )
 }
 
@@ -117,7 +129,7 @@ function Overview() {
             <tr key={p}>
               <td>{p}</td>
               <td>{ALL_MODULES.filter((x) => x.phase === p).map((x) => x.label).join(', ')}</td>
-              <td><span className={`cr-pill${p === 1 ? ' is-live' : ''}`}>{p === 1 ? 'Live' : 'Planned'}</span></td>
+              <td><span className={`cr-pill${p <= LIVE_PHASE ? ' is-live' : ''}`}>{p <= LIVE_PHASE ? 'Live' : 'Planned'}</span></td>
             </tr>
           ))}
         </tbody>

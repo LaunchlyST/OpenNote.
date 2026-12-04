@@ -1162,6 +1162,20 @@ const COMPARISON: Array<[string, boolean, boolean, boolean]> = [
 function BillingSection() {
   const { user } = useAuth()
   const current = user?.plan === 'pro' ? 'pro' : 'free'
+  const [billing, setBilling] = useState<{ available: boolean; mode: string; status: string } | null>(null)
+  const [billingError, setBillingError] = useState<string | null>(null)
+  useEffect(() => {
+    fetch(apiUrl('/api/billing/status'), { credentials: 'include' }).then((r) => (r.ok ? r.json() : null)).then(setBilling).catch(() => {})
+  }, [])
+  const go = async (path: string) => {
+    setBillingError(null)
+    try {
+      const r = await fetch(apiUrl(path), { method: 'POST', credentials: 'include' })
+      const d = await r.json().catch(() => ({}))
+      if (!r.ok || !d.url) throw new Error(d.error ?? 'Could not open Stripe.')
+      window.location.href = d.url
+    } catch (e) { setBillingError((e as Error).message) }
+  }
   return (
     <SectionShell title="Billing" description="Your plan.">
       <div
@@ -1175,7 +1189,7 @@ function BillingSection() {
       <div className="grid gap-3 lg:grid-cols-3">
         {PLAN_CARDS.map((p) => {
           const isCurrent = p.id === current
-          const soon = p.id !== 'free'
+          const soon = p.id !== 'free' && !(p.id === 'pro' && billing?.available)
           return (
             <div
               key={p.id}
@@ -1202,19 +1216,34 @@ function BillingSection() {
                   </li>
                 ))}
               </ul>
-              <div
-                className={cn(
-                  'mt-5 flex h-9 items-center justify-center rounded-[10px] text-[12.5px] font-semibold',
-                  isCurrent ? 'bg-accent-soft text-accent-text' : 'bg-[#f4f4f2] text-[#a3a29e]',
-                )}
-              >
-                {isCurrent ? 'Your plan' : 'Coming soon'}
-              </div>
+              {p.id === 'pro' && billing?.available && (!isCurrent || billing.status !== 'none') ? (
+                <button
+                  type="button"
+                  data-testid={isCurrent ? 'billing-manage' : 'billing-upgrade'}
+                  onClick={() => void go(isCurrent ? '/api/billing/portal' : '/api/billing/checkout')}
+                  className="mt-5 flex h-9 items-center justify-center rounded-[10px] bg-[#191919] text-[12.5px] font-semibold text-white"
+                >
+                  {isCurrent ? 'Manage subscription' : `Upgrade to Pro${billing.mode === 'test' ? ' (test mode)' : ''}`}
+                </button>
+              ) : (
+                <div
+                  className={cn(
+                    'mt-5 flex h-9 items-center justify-center rounded-[10px] text-[12.5px] font-semibold',
+                    isCurrent ? 'bg-accent-soft text-accent-text' : 'bg-[#f4f4f2] text-[#a3a29e]',
+                  )}
+                >
+                  {isCurrent ? 'Your plan' : 'Coming soon'}
+                </div>
+              )}
             </div>
           )
         })}
       </div>
 
+      {billingError && <p className="text-center text-[12.5px] text-[#b42318]">{billingError}</p>}
+      {billing?.available && billing.mode === 'test' && (
+        <p className="text-center text-[12px] text-[#8f8e8a]">Stripe test mode: use card 4242 4242 4242 4242. No real money is taken.</p>
+      )}
       <div className="flex justify-center" data-testid="creator-box">
         <div className="flex w-full max-w-[420px] flex-col items-center rounded-2xl border border-[#ececea] bg-white p-5 text-center">
           <div className="flex items-center gap-2">
