@@ -5,23 +5,23 @@ Desknoty Creator dashboard. Your phones run on your hardware, so there is no
 cloud phone fee and no limit on how many profiles you save.
 
 ## Needs
-- Windows 10/11 (macOS and Linux also work)
-- Node.js 20 or newer: https://nodejs.org
-- Android Studio (it installs the Android Emulator, `adb` and Android system images):
-  https://developer.android.com/studio. In Android Studio open
-  *More Actions → SDK Manager* and install at least one system image
-  (for example "Google APIs Intel x86_64 Atom System Image", Android 14).
-- Hardware virtualisation switched on (Windows: "Windows Hypervisor Platform").
-  Each phone needs about 2 CPU cores and 2–4 GB of RAM while it runs.
+- Windows 10 (2004+) or 11, 64-bit (macOS and Linux also work)
+- Hardware virtualisation: VT-x/AMD-V in the BIOS and "Windows Hypervisor Platform".
+- 8 GB memory for one phone; each running phone uses its RAM setting + ~0.8 GB.
+- The installer sets up everything else (Node.js, Java 17, Android command-line
+  tools, ADB, the Android Emulator and Android 14 with Google Play), asking first.
+- Full requirements, troubleshooting and the Windows test plan:
+  docs/creator/CLOUD_PHONES.md in the Desknoty repository (also in Creator → Help Centre).
 
 ## Set up on Windows (quickest)
 1. Unzip this folder somewhere permanent (for example `Documents\desknoty-companion`).
 2. Double-click `start-windows.bat`. The first time, it runs `install-windows.ps1`,
-   which asks before it installs anything: Node.js (via winget), Google's free
-   ADB tools, the companion's packages, then pairs this PC with the code from
-   Creator → Connected Computers → **Get pairing code**, and adds a Start menu
-   shortcut (and, if you want, starts with Windows).
+   which checks your PC (Windows version, memory, disk, virtualisation), asks before
+   it installs anything (Node.js, Java, Google's Android tools, an Android version,
+   optional FFmpeg), pairs this PC with the code from Creator → Connected Computers →
+   **Get pairing code**, and adds a Start menu shortcut (and, if you want, starts with Windows).
 3. After that, double-clicking `start-windows.bat` just starts the companion.
+   It reconnects by itself if the connection drops.
 
 ## Set up by hand (any system)
 1. Unzip this folder and open a terminal in it.
@@ -42,6 +42,11 @@ connection to Desknoty and opens no ports on your computer.
   their commands on your phones through this companion.
 - Phone backups are saved in `~/.desknoty-companion/backups` (empty disk space is
   not copied, so a backup is about the size of the data actually on the phone).
+- Phones start only when the computer has memory for them; others wait in a queue
+  and start by themselves (limits in Creator → Computer Resources).
+- More Android versions (9–16) download from Creator → New phone.
+- Per-phone settings (fixed DNS servers, graphics mode) live in
+  `~/.desknoty-companion/profiles` and apply on every start.
 - Without hardware virtualisation, emulators still start but are very slow.
 
 ## Privacy and safety

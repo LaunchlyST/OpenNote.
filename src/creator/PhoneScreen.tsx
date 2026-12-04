@@ -22,6 +22,7 @@ export function PhoneScreen({ computerId, serial, quality = 'medium', controls =
   const [busy, setBusy] = useState<string | null>(null)
   const [recording, setRecording] = useState(false)
   const [sound, setSound] = useState(false)
+  const [vol, setVol] = useState(() => Number(localStorage.getItem('desknoty.creator.volume') ?? 0.8))
   const [msg, setMsg] = useState<string | null>(null)
   const boxRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -132,7 +133,7 @@ export function PhoneScreen({ computerId, serial, quality = 'medium', controls =
       const r = await link.request<{ audio: boolean }>(computerId, 'mirror.start', { serial, quality, audio: true }, undefined, 60_000)
       if (!r.audio) throw new Error('This phone cannot share its sound. Android 11 or newer is needed.')
     }
-    player.current?.setMuted(!on); setSound(on)
+    player.current?.setVolume(vol); player.current?.setMuted(!on); setSound(on)
   })
 
   return (
@@ -164,6 +165,7 @@ export function PhoneScreen({ computerId, serial, quality = 'medium', controls =
               <button className="cr-btn" disabled={!!busy} title="Paste your computer's clipboard into the phone" onClick={() => act('Pasting…', async () => { const text = await navigator.clipboard.readText(); if (!text) throw new Error('Your clipboard is empty.'); await req('clipboard.set', { text, paste: true }) })}><ClipboardPaste size={14} /> Paste to phone</button>
               <button className="cr-btn" disabled={!!busy} title="Copy the phone's clipboard to this computer" onClick={() => act('Copying…', async () => { const r = await req('clipboard.get') as { text: string }; await navigator.clipboard.writeText(r.text); say(r.text ? `Copied: ${r.text.slice(0, 60)}` : 'The phone clipboard is empty.') })}><ClipboardCopy size={14} /> Copy from phone</button>
               <button className="cr-btn" disabled={!!busy} aria-pressed={sound} onClick={toggleSound}>{sound ? <Volume2 size={14} /> : <VolumeX size={14} />} {sound ? 'Sound on' : 'Sound off'}</button>
+              {sound && <input type="range" min={0} max={1} step={0.05} value={vol} aria-label="Volume" title={`Volume ${Math.round(vol * 100)}%`} style={{ width: 90 }} onChange={(e) => { const v = +e.target.value; setVol(v); localStorage.setItem('desknoty.creator.volume', String(v)); player.current?.setVolume(v) }} />}
             </>}
           </div>
           <div className="cr-phone-status" data-testid="phone-status">

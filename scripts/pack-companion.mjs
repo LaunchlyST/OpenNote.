@@ -1,7 +1,7 @@
 // Builds public/downloads/desknoty-companion.zip from companion/ (no node_modules).
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { zipSync } from 'fflate'
-const files = ['companion.mjs', 'scrcpy.mjs', 'manage.mjs', 'scrcpy-server', 'THIRD_PARTY.md', 'package.json', 'README.md', 'start-windows.bat', 'install-windows.ps1']
+const files = ['companion.mjs', 'scrcpy.mjs', 'manage.mjs', 'phones.mjs', 'media.mjs', 'render.mjs', 'ai.mjs', '.npmrc', 'scrcpy-server', 'THIRD_PARTY.md', 'package.json', 'README.md', 'start-windows.bat', 'install-windows.ps1']
 const out = {}
 for (const f of files) {
   const raw = readFileSync(new URL(`../companion/${f}`, import.meta.url))

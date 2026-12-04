@@ -11,7 +11,7 @@ import { planOf } from './plans.ts'
 import { bus, can, ensureCoreTables, workspaceFor, withWorkspace } from './creator-core.ts'
 import type { CReq, CW, Perm } from './creator-core.ts'
 import { mediaRouter } from './creator-media.ts'
-import { tasksRouter } from './creator-tasks.ts'
+import { enqueueJob, tasksRouter } from './creator-tasks.ts'
 import { socialRouter } from './creator-social.ts'
 import { devRouter } from './creator-dev.ts'
 import { teamRouter } from './creator-team.ts'
@@ -265,10 +265,21 @@ export function creatorFeatures() {
     if (!req.cw!.perms.has(need)) return void res.status(403).json({ error: `Your role does not allow this (${need}).` })
     const args = req.body?.args && typeof req.body.args === 'object' ? req.body.args : {}
     try {
-      const { data } = await hub.ask(req.creatorUser!, op, args, { computerId: String(req.params.id), timeoutMs: op === 'phone.start' ? 20 * 60_000 : 120_000 })
+      const { data } = await hub.ask(req.creatorUser!, op, args, { computerId: String(req.params.id), timeoutMs: op === 'phone.start' ? 20 * 60_000 : op === 'app.check' || op === 'sdk.images' ? 240_000 : 120_000 })
       if (!QUIET.test(op)) await logActivity(req.creatorUser!, `phone.${op}`, String((args as { serial?: string }).serial ?? ''), `computer ${String(req.params.id).slice(0, 8)}${actorNote(req)}`)
       res.json({ ok: true, data })
     } catch (e) { res.status(502).json({ error: (e as Error).message }) }
+  })
+  /** Download an Android version (official emulator system image) on that computer, as a task with progress. */
+  r.post('/computers/:id/android-images', can('devices.manage'), async (req: Authed, res) => {
+    const image = String(req.body?.image ?? '')
+    if (!/^system-images;android-\d+(?:-ext\d+)?;[\w.-]+;[\w.-]+$/.test(image)) return void res.status(400).json({ error: 'Pick an Android version.' })
+    if (req.body?.acceptLicense !== true) return void res.status(400).json({ error: 'Accept the Android SDK License first.' })
+    const comp = await sql.get('SELECT id FROM creator_computer WHERE id = ? AND "userId" = ? AND "revokedAt" IS NULL', String(req.params.id), req.creatorUser!)
+    if (!comp) return void res.status(404).json({ error: 'Computer not found.' })
+    const id = await enqueueJob(req.creatorUser!, { title: `Download ${image.split(';').slice(1).join(' ')}`, op: 'sdk.install', args: { image, acceptLicense: true }, computerId: String(req.params.id), maxAttempts: 2, createdBy: req.cw!.actor })
+    await logActivity(req.creatorUser!, 'computer.android-image', image, `computer ${String(req.params.id).slice(0, 8)}${actorNote(req)}`)
+    res.json({ taskId: id })
   })
   r.patch('/computers/:id', can('settings.manage'), async (req: Authed, res) => {
     const name = cleanName(req.body?.name)
@@ -419,14 +430,16 @@ const OPS = new Set([
   // Phase 3: fast mirroring, App / File / Network managers, ADB tools
   'mirror.start', 'mirror.stop', 'mirror.touch', 'mirror.scroll', 'mirror.text', 'mirror.key',
   'apps.details', 'app.info', 'app.uninstall', 'app.clear', 'app.stop', 'app.disable', 'app.enable', 'app.apk', 'url.open',
-  'files.list', 'files.pull', 'files.upload', 'files.mkdir', 'files.rename', 'files.delete', 'files.storage',
+  'files.list', 'files.pull', 'files.upload', 'files.mkdir', 'files.rename', 'files.delete', 'files.storage', 'files.copy', 'files.transfer',
   'net.info', 'net.test', 'net.proxy', 'net.wifi', 'net.airplane', 'net.repair',
   'adb.shell', 'adb.logcat', 'adb.logcat.clear', 'adb.props', 'adb.reboot',
   // Phase 4: local AI chat (streams back), AI and media tool status
   'ai.chat', 'ai.status', 'media.tools', 'phone.backups',
+  // Cloud Phones: Android versions, resource monitor and start queue, pause/resume, per-phone settings, app checks
+  'sdk.images', 'system.stats', 'phone.settings', 'phone.queue.cancel', 'phone.pause', 'phone.resume', 'app.check', 'app.store',
 ])
 /** Read-only or high-frequency operations that are not written to the activity log. */
-const QUIET = /^(ai\.(chat|status)$|media\.tools$|phone\.backups$|input\.|stream\.|mirror\.(touch|scroll|text|key)$|devices$|system\.info$|apps\.details$|app\.info$|files\.(list|storage)$|net\.info$|adb\.(logcat|props)$|clipboard\.get$)/
+const QUIET = /^(sdk\.images$|system\.stats$|ai\.(chat|status)$|media\.tools$|phone\.backups$|input\.|stream\.|mirror\.(touch|scroll|text|key)$|devices$|system\.info$|apps\.details$|app\.info$|files\.(list|storage)$|net\.info$|adb\.(logcat|props)$|clipboard\.get$)/
 
 export function attachCreatorSockets(server: Server) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 300 * 1024 * 1024 })
@@ -450,8 +463,8 @@ export function attachCreatorSockets(server: Server) {
 }
 
 /** Operations that only look; everything else needs devices.control, and these need devices.manage. */
-const READ_OPS = /^(devices|system\.info|apps\.(list|details)|app\.info|files\.(list|storage|pull)|net\.(info|test)|adb\.(logcat|props)|browser\.list|screenshot|stream\.|mirror\.(start|stop)|clipboard\.get)$/
-const MANAGE_OPS = /^(phone\.(create|backup|restore)|app\.(uninstall|clear|disable)|files\.(delete|rename)|adb\.(shell|reboot|logcat\.clear)|net\.(proxy|wifi|airplane|repair))$/
+const READ_OPS = /^(devices|system\.(info|stats)|sdk\.images|apps\.(list|details)|app\.info|files\.(list|storage|pull)|net\.(info|test)|adb\.(logcat|props)|browser\.list|screenshot|stream\.|mirror\.(start|stop)|clipboard\.get)$/
+const MANAGE_OPS = /^(phone\.(create|backup|restore|settings)|sdk\.install|app\.(uninstall|clear|disable)|files\.(delete|rename)|adb\.(shell|reboot|logcat\.clear)|net\.(proxy|wifi|airplane|repair))$/
 
 function onBrowser(ws: WebSocket, userId: string, cw: CW) {
   const peer: Peer = { ws, userId, id: randomUUID(), cw }

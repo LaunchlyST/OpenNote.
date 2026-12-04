@@ -143,7 +143,7 @@ type Ctx = { task: TaskRow; userId: string; computerId: string | null; progress:
 type Handler = (args: Record<string, unknown>, ctx: Ctx) => Promise<unknown>
 
 /** Ops that run on the companion; the companion streams progress back. */
-const COMPANION_JOBS = new Set(['media.transcode', 'media.push', 'media.render', 'media.analyze', 'ai.generate', 'ai.transcribe', 'ai.tts', 'ai.image', 'ai.video', 'ai.rembg', 'ai.pull', 'phone.backup', 'phone.restore'])
+const COMPANION_JOBS = new Set(['media.transcode', 'media.push', 'media.render', 'media.analyze', 'ai.generate', 'ai.transcribe', 'ai.tts', 'ai.image', 'ai.video', 'ai.rembg', 'ai.pull', 'phone.backup', 'phone.restore', 'sdk.install', 'app.check'])
 /** Device ops automation may use (a strict subset of the dashboard's). */
 export const DEVICE_OPS = new Set(['phone.start', 'phone.stop', 'phone.restart', 'app.launch', 'app.stop', 'app.clear', 'url.open', 'input.tap', 'input.swipe', 'input.text', 'input.key', 'screenshot', 'apps.list', 'net.test', 'files.mkdir'])
 

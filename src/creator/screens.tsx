@@ -1,21 +1,24 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
-import { Plus, Search, Play, Square as StopIcon, Copy, Trash2, Pencil, RotateCcw, Monitor, RefreshCw, X, Archive, Download, Upload, Smartphone } from 'lucide-react'
+import { Plus, Search, Play, Pause, Square as StopIcon, Copy, Trash2, Pencil, RotateCcw, Monitor, RefreshCw, X, Archive, Download, Upload, Smartphone } from 'lucide-react'
 import { api, fmtBytes, fmtTime, link, useItems, useLink, useAutosave } from './api'
 import type { Device, Item } from './api'
 import { PhoneScreen, QUALITY } from './PhoneScreen'
 import type { Quality } from './PhoneScreen'
+import { AndroidVersions, PhoneNetwork } from './phonesys'
 
 /* ---------------- shared state ---------------- */
-export interface PhoneData { computerId?: string; avd?: string; serial?: string; groupId?: string; tags?: string[]; state?: 'running' | 'stopped' | 'paused'; cores?: number; ramMb?: number; storageGb?: number; width?: number; height?: number; dpi?: number; image?: string; notes?: string }
+export interface PhoneData { computerId?: string; avd?: string; serial?: string; groupId?: string; tags?: string[]; state?: 'running' | 'stopped' | 'paused'; frozen?: boolean; cores?: number; ramMb?: number; storageGb?: number; width?: number; height?: number; dpi?: number; image?: string; notes?: string }
 export interface Computer { id: string; name: string; online: boolean; lastSeen: string | null; createdAt: string; info: Record<string, unknown> }
 interface Ctx {
   projectId: string | null
   computers: Computer[]; reloadComputers: () => void
   devices: Record<string, Device[]> // computerId -> devices
   avds: Record<string, string[]>; images: Record<string, string[]>
+  queued: Record<string, Queued[]> // computerId -> phones waiting for memory
   refreshDevices: () => Promise<void>
 }
+export interface Queued { avd: string; position: number; why: string }
 export const CreatorCtx = createContext<Ctx>(null as unknown as Ctx)
 export const useCreator = () => useContext(CreatorCtx)
 
@@ -25,27 +28,31 @@ export function CreatorProvider({ projectId, children }: { projectId: string | n
   const [devices, setDevices] = useState<Record<string, Device[]>>({})
   const [avds, setAvds] = useState<Record<string, string[]>>({})
   const [images, setImages] = useState<Record<string, string[]>>({})
+  const [queued, setQueued] = useState<Record<string, Queued[]>>({})
   const reloadComputers = useCallback(() => { api<{ items: Computer[] }>('/computers').then((r) => setComputers(r.items)).catch(() => {}) }, [])
   useEffect(reloadComputers, [reloadComputers, l.online.size])
   const refreshDevices = useCallback(async () => {
     await Promise.all([...l.online].map(async (cid) => {
       try {
-        const r = await link.request<{ devices: Device[]; avds: string[]; images: string[] }>(cid, 'devices', {}, undefined, 30_000)
-        setDevices((d) => ({ ...d, [cid]: r.devices })); setAvds((d) => ({ ...d, [cid]: r.avds })); setImages((d) => ({ ...d, [cid]: r.images }))
+        const r = await link.request<{ devices: Device[]; avds: string[]; images: string[]; queued?: Queued[] }>(cid, 'devices', {}, undefined, 30_000)
+        setDevices((d) => ({ ...d, [cid]: r.devices })); setAvds((d) => ({ ...d, [cid]: r.avds })); setImages((d) => ({ ...d, [cid]: r.images })); setQueued((d) => ({ ...d, [cid]: r.queued ?? [] }))
       } catch { /* offline */ }
     }))
   }, [l])
   useEffect(() => { void refreshDevices(); const t = setInterval(refreshDevices, 6000); return () => clearInterval(t) }, [refreshDevices, l.online.size])
-  const value = useMemo(() => ({ projectId, computers: computers.map((c) => ({ ...c, online: l.online.has(c.id) })), reloadComputers, devices, avds, images, refreshDevices }), [projectId, computers, l.online.size, reloadComputers, devices, avds, images, refreshDevices]) // eslint-disable-line react-hooks/exhaustive-deps
+  const value = useMemo(() => ({ projectId, computers: computers.map((c) => ({ ...c, online: l.online.has(c.id) })), reloadComputers, devices, avds, images, queued, refreshDevices }), [projectId, computers, l.online.size, reloadComputers, devices, avds, images, queued, refreshDevices]) // eslint-disable-line react-hooks/exhaustive-deps
   return <CreatorCtx.Provider value={value}>{children}</CreatorCtx.Provider>
 }
 
 /** Where a saved phone profile is right now: which device, and whether it is on. */
-export function liveOf(p: PhoneData, devices: Record<string, Device[]>): { device?: Device; status: string } {
+export function liveOf(p: PhoneData, devices: Record<string, Device[]>, queued?: Record<string, Queued[]>): { device?: Device; status: string; why?: string } {
   if (!p.computerId) return { status: 'No computer' }
   const list = devices[p.computerId]
   if (!list) return { status: 'Computer offline' }
   const d = list.find((x) => (p.serial && x.serial === p.serial) || (p.avd && x.avd === p.avd))
+  const q = !d && p.avd ? queued?.[p.computerId]?.find((x) => x.avd === p.avd) : undefined
+  if (q) return { status: `Queued #${q.position}`, why: q.why }
+  if (d && d.state === 'device' && p.frozen) return { device: d, status: 'Paused' }
   // An emulator phone that was just started is not visible to ADB for its first moments.
   if (!d) return { status: p.state === 'paused' ? 'Paused (saved)' : p.state === 'running' && p.avd ? 'Starting' : 'Stopped' }
   if (d.state !== 'device') return { device: d, status: 'Starting' }
@@ -73,7 +80,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) { re
 
 /* ---------------- Cloud Phones ---------------- */
 export function PhonesScreen() {
-  const { projectId, computers, devices, avds, images, refreshDevices } = useCreator()
+  const { projectId, computers, devices, avds, images, queued, refreshDevices } = useCreator()
   const phones = useItems<PhoneData>('phone')
   const groups = useItems<{ color?: string }>('group')
   const [q, setQ] = useState(''); const [status, setStatus] = useState('all'); const [group, setGroup] = useState('all')
@@ -82,14 +89,14 @@ export function PhonesScreen() {
   const [note, setNote] = useState<string | null>(null)
   const list = (phones.items ?? []).filter((p) => p.projectId === projectId)
   const shown = list.filter((p) => {
-    const s = liveOf(p.data, devices).status
+    const s = liveOf(p.data, devices, queued).status
     return (!q || `${p.name} ${(p.data.tags ?? []).join(' ')} ${p.data.avd ?? ''} ${p.data.serial ?? ''}`.toLowerCase().includes(q.toLowerCase()))
       && (status === 'all' || (status === 'running' ? s === 'Running' : s !== 'Running')) && (group === 'all' || p.data.groupId === group)
   })
   const run = async (label: string, fn: () => Promise<unknown>) => { setNote(`${label}…`); try { await fn(); setNote(`${label}: done.`); void refreshDevices() } catch (e) { setNote(`${label}: ${(e as Error).message}`) } }
   const start = (p: Item<PhoneData>) => run(`Starting ${p.name}`, async () => {
     if (!p.data.computerId) throw new Error('Pick a computer for this phone first.')
-    if (p.data.avd) await link.request(p.data.computerId, 'phone.start', { avd: p.data.avd })
+    if (p.data.avd) { const r = await link.request<{ queued?: boolean; note?: string }>(p.data.computerId, 'phone.start', { avd: p.data.avd }); if (r.queued) setNote(r.note ?? 'Queued until the computer has room.') }
     else if (p.data.serial?.includes(':')) await link.request(p.data.computerId, 'adb.connect', { host: p.data.serial })
     else throw new Error('This phone is linked to a device that is switched on from the computer itself.')
     await phones.update(p.id, { data: { ...p.data, state: 'running' }, log: 'start' })
@@ -97,12 +104,19 @@ export function PhonesScreen() {
   const stop = (p: Item<PhoneData>) => run(`Stopping ${p.name}`, async () => {
     const d = liveOf(p.data, devices).device; if (!d || !p.data.computerId) throw new Error('It is not running.')
     await link.request(p.data.computerId, 'phone.stop', { serial: d.serial })
-    await phones.update(p.id, { data: { ...p.data, state: 'stopped' }, log: 'stop' })
+    await phones.update(p.id, { data: { ...p.data, state: 'stopped', frozen: false }, log: 'stop' })
+  })
+  const unqueue = (p: Item<PhoneData>) => run(`Cancelling the start of ${p.name}`, async () => { await link.request(p.data.computerId!, 'phone.queue.cancel', { avd: p.data.avd }); await phones.update(p.id, { data: { ...p.data, state: 'stopped' }, log: 'unqueue' }) })
+  /** Pause freezes the running emulator in memory (no CPU use); resume continues instantly. */
+  const freeze = (p: Item<PhoneData>, on: boolean) => run(`${on ? 'Pausing' : 'Resuming'} ${p.name}`, async () => {
+    const d = liveOf(p.data, devices).device; if (!d || !p.data.computerId) throw new Error('It is not running.')
+    await link.request(p.data.computerId, on ? 'phone.pause' : 'phone.resume', { serial: d.serial })
+    await phones.update(p.id, { data: { ...p.data, frozen: on }, log: on ? 'pause' : 'resume' })
   })
   const bulk = async (fn: (p: Item<PhoneData>) => Promise<unknown>) => { for (const p of list.filter((x) => sel.has(x.id))) await fn(p); setSel(new Set()) }
 
   if (open) {
-    const live = liveOf(open.data, devices)
+    const live = liveOf(open.data, devices, queued)
     return <PhoneDetail phone={open} live={live} onBack={() => setOpen(null)} onSave={(patch) => phones.update(open.id, patch).then(setOpen)} groups={groups.items ?? []} />
   }
   return (
@@ -119,6 +133,8 @@ export function PhonesScreen() {
           {sel.size} selected
           <button className="cr-btn" onClick={() => bulk(start)}><Play size={13} /> Start</button>
           <button className="cr-btn" onClick={() => bulk(stop)}><StopIcon size={13} /> Stop</button>
+          <button className="cr-btn" onClick={() => bulk((p) => (liveOf(p.data, devices).status === 'Running' ? freeze(p, true) : Promise.resolve()))}><Pause size={13} /> Pause</button>
+          <button className="cr-btn" onClick={() => bulk((p) => (p.data.frozen ? freeze(p, false) : Promise.resolve()))}><Play size={13} /> Resume</button>
           <select defaultValue="" onChange={(e) => { const g = e.target.value; if (g) void bulk((p) => phones.update(p.id, { data: { ...p.data, groupId: g === 'none' ? undefined : g }, log: 'group' })) }}>
             <option value="" disabled>Move to group…</option><option value="none">No group</option>{(groups.items ?? []).map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
           </select>
@@ -137,7 +153,7 @@ export function PhonesScreen() {
           <thead><tr><th><input type="checkbox" aria-label="Select all" checked={sel.size === shown.length && shown.length > 0} onChange={(e) => setSel(e.target.checked ? new Set(shown.map((p) => p.id)) : new Set())} /></th><th>Name</th><th>Device</th><th>Computer</th><th>Group / tags</th><th>Status</th><th /></tr></thead>
           <tbody>
             {shown.map((p) => {
-              const live = liveOf(p.data, devices); const comp = computers.find((c) => c.id === p.data.computerId)
+              const live = liveOf(p.data, devices, queued); const comp = computers.find((c) => c.id === p.data.computerId)
               return (
                 <tr key={p.id}>
                   <td><input type="checkbox" aria-label={`Select ${p.name}`} checked={sel.has(p.id)} onChange={(e) => { const n = new Set(sel); if (e.target.checked) n.add(p.id); else n.delete(p.id); setSel(n) }} /></td>
@@ -145,9 +161,12 @@ export function PhonesScreen() {
                   <td className="cr-muted">{p.data.avd ? `Emulator: ${p.data.avd}` : p.data.serial ? `ADB: ${p.data.serial}` : '—'}{live.device?.android ? ` · Android ${live.device.android}` : ''}</td>
                   <td className="cr-muted">{comp ? comp.name : '—'}</td>
                   <td className="cr-muted">{(groups.items ?? []).find((g) => g.id === p.data.groupId)?.name ?? ''} {(p.data.tags ?? []).map((t) => <span key={t} className="cr-tag">{t}</span>)}</td>
-                  <td><Pill s={live.status} /></td>
+                  <td title={live.why}><Pill s={live.status} /></td>
                   <td className="cr-row-actions">
-                    {live.status === 'Running' || live.status === 'Booting' || (live.status === 'Starting' && live.device) ? <button className="cr-icon-btn" title="Stop and save" onClick={() => stop(p)}><StopIcon size={13} /></button> : <button className="cr-icon-btn" title="Start" onClick={() => start(p)}><Play size={13} /></button>}
+                    {live.status.startsWith('Queued') ? <button className="cr-icon-btn" title="Cancel the queued start" onClick={() => unqueue(p)}><X size={13} /></button>
+                      : live.status === 'Running' || live.status === 'Paused' || live.status === 'Booting' || (live.status === 'Starting' && live.device) ? <button className="cr-icon-btn" title="Stop and save" onClick={() => stop(p)}><StopIcon size={13} /></button> : <button className="cr-icon-btn" title="Start" onClick={() => start(p)}><Play size={13} /></button>}
+                    {live.status === 'Running' && p.data.avd && <button className="cr-icon-btn" title="Pause (frozen in memory, no CPU)" onClick={() => freeze(p, true)}><Pause size={13} /></button>}
+                    {live.status === 'Paused' && <button className="cr-icon-btn" title="Resume" onClick={() => freeze(p, false)}><Play size={13} /></button>}
                     <button className="cr-icon-btn" title="Open" onClick={() => setOpen(p)}><Monitor size={13} /></button>
                     <button className="cr-icon-btn" title="Rename" onClick={() => { const n = prompt('New name', p.name); if (n) void phones.update(p.id, { name: n }) }}><Pencil size={13} /></button>
                     <button className="cr-icon-btn" title="Duplicate" onClick={() => void phones.duplicate(p.id)}><Copy size={13} /></button>
@@ -203,7 +222,7 @@ function NewPhone({ onClose, onCreate, computers, devices, avds, images, groups 
         {mode === 'avd' && <Field label="Emulator profile"><select value={d.avd ?? ''} onChange={(e) => set('avd', e.target.value)}><option value="">Choose…</option>{(avds[cid] ?? []).map((a) => <option key={a}>{a}</option>)}</select></Field>}
         {mode === 'new' && <>
           <Field label="Profile id (letters, numbers, _)"><input value={d.avd ?? ''} onChange={(e) => set('avd', e.target.value.replace(/[^\w.-]/g, ''))} /></Field>
-          <Field label="Android version"><select value={d.image ?? ''} onChange={(e) => set('image', e.target.value)}><option value="">{(images[cid] ?? []).length ? 'Choose…' : 'No system images installed on that computer'}</option>{(images[cid] ?? []).map((i) => <option key={i} value={i}>{i.split(';').slice(1).join(' · ')}</option>)}</select></Field>
+          <AndroidVersions computerId={cid} value={d.image ?? ''} onChange={(v) => set('image', v)} fallback={images[cid] ?? []} />
           <div className="cr-grid3">
             <Field label="CPU cores"><input type="number" min={1} max={16} value={d.cores} onChange={(e) => set('cores', +e.target.value)} /></Field>
             <Field label="RAM (MB)"><input type="number" min={1024} step={512} value={d.ramMb} onChange={(e) => set('ramMb', +e.target.value)} /></Field>
@@ -249,6 +268,7 @@ function PhoneDetail({ phone, live, onBack, onSave, groups }: { phone: Item<Phon
             <button className="cr-btn" onClick={() => link.request<{ packages: string[] }>(cid, 'apps.list', { serial: dev.serial }).then((r) => setApps(r.packages), (e) => alert(e.message))}><Smartphone size={13} /> Installed apps</button>
             {apps && <ul className="cr-apps">{apps.length === 0 ? <li className="cr-muted">No apps you installed yet.</li> : apps.map((a) => <li key={a}><span>{a}</span><button className="cr-link" onClick={() => void link.request(cid, 'app.launch', { serial: dev.serial, pkg: a })}>Open</button></li>)}</ul>}
           </div>}
+          {cid && <PhoneNetwork computerId={cid} avd={phone.data.avd} serial={dev?.state === 'device' ? dev.serial : undefined} />}
           {cid && phone.data.avd && <div className="cr-card cr-prose">
             <p><b>Backup</b> copies the whole emulator phone (apps and data) on your computer. Stop the phone first.</p>
             <button className="cr-btn" onClick={() => link.request<{ size: number; path: string }>(cid, 'phone.backup', { avd: phone.data.avd }, undefined, 3_600_000).then((r) => alert(`Backup saved on your computer (${fmtBytes(r.size)}): ${r.path}`), (e) => alert(e.message))}><Archive size={13} /> Back up</button>{' '}
@@ -299,9 +319,10 @@ export function ComputersScreen() {
       <div className="cr-card cr-prose">
         <p><b>Run phones on your own computer.</b> Install the Desknoty Creator companion, then pair it with a one-time code. It connects out to Desknoty securely and opens no ports on your computer.</p>
         <ol>
-          <li>Install <a href="https://nodejs.org" target="_blank" rel="noreferrer">Node.js 20+</a> and <a href="https://developer.android.com/studio" target="_blank" rel="noreferrer">Android Studio</a> (for the emulator and its phones).</li>
-          <li>Download the companion: <a href="/downloads/desknoty-companion.zip" download>desknoty-companion.zip</a>, unzip it and run <code>npm install</code> inside it.</li>
-          <li>Get a code below, then run <code>node companion.mjs pair CODE --server {server}</code> and <code>node companion.mjs run</code>.</li>
+          <li>Download the companion: <a href="/downloads/desknoty-companion.zip" download>desknoty-companion.zip</a> and unzip it to a permanent folder.</li>
+          <li><b>Windows 10/11:</b> double-click <code>start-windows.bat</code>. It checks your PC (virtualisation, memory, disk), installs what is missing after asking (Node.js, Java, Android tools, Android 14 with Google Play) and pairs with the code below.</li>
+          <li><b>macOS / Linux:</b> install Node.js 20+ and Android Studio, run <code>npm install</code>, then <code>node companion.mjs pair CODE --server {server}</code> and <code>node companion.mjs run</code>.</li>
+          <li>Needs: VT-x/AMD-V and "Windows Hypervisor Platform" switched on; 8 GB memory for one phone (each running phone uses its RAM setting + about 0.8 GB).</li>
         </ol>
         <button className="cr-btn cr-btn-primary" onClick={() => api<{ code: string }>('/computers/pairing', { method: 'POST' }).then((r) => setCode(r.code), (e) => setErr(e.message))}><Plus size={14} /> Get pairing code</button>
         {code && <p className="cr-code" data-testid="pair-code">{code} <span className="cr-muted">(works once, for 10 minutes)</span></p>}
@@ -326,29 +347,8 @@ export function ComputersScreen() {
   )
 }
 
-/* ---------------- Computer Resources ---------------- */
-export function ResourcesScreen() {
-  const { computers } = useCreator()
-  const [info, setInfo] = useState<Record<string, Record<string, unknown>>>({})
-  useEffect(() => {
-    const load = () => computers.filter((c) => c.online).forEach((c) => link.request<Record<string, unknown>>(c.id, 'system.info', {}, undefined, 20_000).then((r) => setInfo((x) => ({ ...x, [c.id]: r })), () => {}))
-    load(); const t = setInterval(load, 5000); return () => clearInterval(t)
-  }, [computers])
-  const online = computers.filter((c) => c.online)
-  if (!online.length) return <Empty title="No computer online"><p>Start the companion on your computer to see its resources.</p></Empty>
-  return <div className="cr-cards">{online.map((c) => { const i = info[c.id]; const used = i ? 1 - Number(i.freeMem) / Number(i.totalMem) : 0; return (
-    <div key={c.id} className="cr-card cr-prose" data-testid="resources-card">
-      <h3>{c.name}</h3>
-      {!i ? <p className="cr-muted">Reading…</p> : <>
-        <p>{String(i.os)} · {String(i.cpuModel)}</p>
-        <p><b>CPU</b> {String(i.cpus)} cores · load {(i.load as number[]).map((n) => n.toFixed(2)).join(' / ')}</p>
-        <div className="cr-meter"><span style={{ width: `${Math.min(100, ((i.load as number[])[0] / Number(i.cpus)) * 100)}%` }} /></div>
-        <p><b>Memory</b> {fmtBytes(Number(i.totalMem) - Number(i.freeMem))} of {fmtBytes(Number(i.totalMem))} used</p>
-        <div className="cr-meter"><span style={{ width: `${used * 100}%` }} /></div>
-        <p className="cr-muted">Android SDK: {String(i.sdk ?? 'not found')} · Chrome: {i.chrome ? 'found' : 'not found'} · companion {String(i.version)}</p>
-      </>}
-    </div>) })}</div>
-}
+/* Computer Resources lives in phonesys.tsx */
+export { ResourcesScreen } from './phonesys'
 
 /* ---------------- Device Groups ---------------- */
 export function GroupsScreen() {

@@ -27,7 +27,8 @@ export class MirrorPlayer {
   width = 0
   height = 0
   onSize?: (w: number, h: number) => void
-  private audio: { ctx: AudioContext; dec: AudioDecoder; at: number } | null = null
+  private audio: { ctx: AudioContext; dec: AudioDecoder; at: number; gain: GainNode } | null = null
+  private volume = 1
   muted = true
 
   private canvas: HTMLCanvasElement
@@ -73,13 +74,15 @@ export class MirrorPlayer {
     if (!('AudioDecoder' in window)) return
     try { this.audio?.dec.close() } catch { /* closed */ }
     const ctx = this.audio?.ctx ?? new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' })
-    const a = { ctx, at: 0, dec: null as unknown as AudioDecoder }
+    const gain = this.audio?.gain ?? Object.assign(ctx.createGain(), {}); gain.gain.value = this.volume
+    if (!this.audio) gain.connect(ctx.destination)
+    const a = { ctx, at: 0, gain, dec: null as unknown as AudioDecoder }
     a.dec = new AudioDecoder({
       output: (data) => {
         if (!this.muted) {
           const buf = ctx.createBuffer(data.numberOfChannels, data.numberOfFrames, data.sampleRate)
           for (let c = 0; c < data.numberOfChannels; c++) data.copyTo(buf.getChannelData(c), { planeIndex: c, format: 'f32-planar' })
-          const src = ctx.createBufferSource(); src.buffer = buf; src.connect(ctx.destination)
+          const src = ctx.createBufferSource(); src.buffer = buf; src.connect(gain)
           const now = ctx.currentTime
           if (a.at < now || a.at > now + 0.5) a.at = now + 0.08 // keep about 80 ms of sound buffered
           src.start(a.at); a.at += buf.duration
@@ -95,6 +98,8 @@ export class MirrorPlayer {
     if (!this.audio || this.audio.dec.state !== 'configured') return
     this.audio.dec.decode(new EncodedAudioChunk({ type: 'key', timestamp: p.pts ?? 0, data: p.bytes }))
   }
+  /** Browser-side volume, 0..1 (the phone's own volume keys are separate). */
+  setVolume(v: number) { this.volume = Math.max(0, Math.min(1, v)); if (this.audio) this.audio.gain.gain.value = this.volume }
   setMuted(m: boolean) { this.muted = m; if (!m) void this.audio?.ctx.resume() }
   /** True once Opus sound has started arriving. */
   get hasAudio() { return Boolean(this.audio) }

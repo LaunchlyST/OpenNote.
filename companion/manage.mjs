@@ -96,6 +96,14 @@ export function manage({ adb, shell, serialOf, int, allowShell }) {
     },
     async 'files.mkdir'(a) { const p = path(a.path); const o = await sh(a, `mkdir -p ${q(p)} 2>&1`); if (o.trim()) throw new Error(o.trim()); return { ok: true } },
     async 'files.rename'(a) { const from = path(a.path); const to = path(a.to); const o = await sh(a, `mv -n ${q(from)} ${q(to)} 2>&1`); if (o.trim()) throw new Error(o.trim()); return { ok: true } },
+    async 'files.copy'(a) { const from = path(a.path); const to = path(a.to); const o = await sh(a, `cp -r -n ${q(from)} ${q(to)} 2>&1`, 600_000); if (o.trim()) throw new Error(o.trim()); return { ok: true } },
+    /** Copies a file or folder from this phone to another phone on the same computer (both are the customer's own). */
+    async 'files.transfer'(a) {
+      const from = path(a.path); const toDir = path(a.toDir ?? '/sdcard/Download'); const other = serialOf({ serial: a.toSerial })
+      if (other === serialOf(a)) throw new Error('Pick a different phone.')
+      const tmp = join(tmpdir(), `desknoty-${randomUUID()}`)
+      try { await adb(serialOf(a), 'pull', from, tmp); await adb(other, 'push', tmp, `${toDir}/${basename(from)}`); return { path: `${toDir}/${basename(from)}` } } finally { rmSync(tmp, { recursive: true, force: true }) }
+    },
     async 'files.delete'(a) {
       const p = path(a.path)
       if (p.split('/').filter(Boolean).length < 2) throw new Error('Top-level folders cannot be deleted from here.')
@@ -124,10 +132,14 @@ export function manage({ adb, shell, serialOf, int, allowShell }) {
       const target = host(a.host ?? 'example.com')
       const run1 = async (label, cmd, ok) => { const t = Date.now(); try { const o = await sh(a, `${cmd} 2>&1`, 20_000); return { label, ok: ok(o), detail: o.trim().split('\n').filter((l) => !/^Warning: time of day/.test(l)).slice(0, 2).join(' · ').slice(0, 200), ms: Date.now() - t } } catch (e) { return { label, ok: false, detail: String(`${e.stdout ?? ''}`.split('\n').find((l) => l && !/^Warning: time of day/.test(l)) ?? 'No answer').slice(0, 200), ms: Date.now() - t } } }
       const checks = await Promise.all([
-        run1('Reach the internet by IP (8.8.8.8)', 'ping -c 1 -W 4 8.8.8.8', (o) => / 0% packet loss/.test(o)),
-        run1(`Look up ${target} (DNS)`, `ping -c 1 -W 4 ${q(target)}`, (o) => /^PING \S+ \(\d+\.\d+\.\d+\.\d+\)/m.test(o)),
+        run1('Reach the internet by IP (8.8.8.8, port 53)', 'nc -z -w 5 8.8.8.8 53 && echo OPEN', (o) => /OPEN/.test(o)),
+        run1(`Look up ${target} (DNS)`, `ping -c 1 -W 2 ${q(target)}`, (o) => /^PING \S+ \(\d+\.\d+\.\d+\.\d+\)/m.test(o)),
+        run1(`Connect to ${target} on the HTTPS port (443)`, `nc -z -w 6 ${q(target)} 443 && echo OPEN`, (o) => /OPEN/.test(o)),
+        run1('Android confirms internet access (its own HTTPS check)', 'dumpsys connectivity | grep -m1 -E "NetworkAgentInfo.*(VALIDATED|PARTIAL_CONNECTIVITY)" || echo NONE', (o) => /&VALIDATED|VALIDATED&|\bVALIDATED\b/.test(o)),
       ])
-      if (!checks[1].ok && checks[0].ok) checks[1].detail = `${checks[1].detail} — the phone reaches the internet but cannot look up names. Try "Repair network".`
+      if (!checks[1].ok && checks[0].ok) checks[1].detail = `${checks[1].detail} — the phone reaches the internet but cannot look up names. Use "Fix DNS" (fixed DNS servers that stay after restarts).`
+      if (checks[2].ok && !checks[3].ok) checks[3].detail = 'Android has not confirmed internet access yet: secure (HTTPS) connections may be intercepted by a proxy, VPN or antivirus on the computer, or the phone\'s clock may be wrong. Open Chrome on the phone to see the exact error.'
+      for (const c of checks) if (c.label.startsWith('Android') && c.ok) c.detail = 'Validated'
       return { checks }
     },
     async 'net.proxy'(a) {
@@ -153,7 +165,8 @@ export function manage({ adb, shell, serialOf, int, allowShell }) {
       if (!m) throw new Error('The phone has no network connection at all (no default route).')
       const [, gw, dev] = m
       if (!/^[\w.-]+$/.test(dev) || !/^[\d.]+$/.test(gw)) throw new Error('Unexpected network settings on the phone.')
-      const dns = (await sh(a, 'getprop net.dns1')).trim() || gw.replace(/\.\d+$/, '.3')
+      const want = String(a.dns ?? '').split(',')[0].trim()
+      const dns = (/^(\d{1,3}\.){3}\d{1,3}$/.test(want) ? want : '') || (await sh(a, 'getprop net.dns1')).trim() || gw.replace(/\.\d+$/, '.3')
       const net = (await sh(a, 'ip -o -4 addr show dev ' + dev)).match(/inet (\S+)/)?.[1]
       const subnet = net ? net.replace(/\.\d+\//, '.0/') : ''
       const out = await tryRoot(a, [`ndc network create 100`, `ndc network interface add 100 ${dev}`, `ndc network route add 100 ${dev} 0.0.0.0/0 ${gw}`, subnet ? `ndc network route add 100 ${dev} ${subnet}` : 'true', `ndc resolver setnetdns 100 localdomain ${dns}`, `ndc network default set 100`, `ndc network permission network set NETWORK 100`].join('; '))

@@ -5,13 +5,38 @@ export interface Item<D = Record<string, unknown>> {
   id: string; kind: string; projectId: string | null; name: string; data: D
   createdAt: string; updatedAt: string; deletedAt: string | null
 }
-export type Kind = 'project' | 'phone' | 'group' | 'browser'
+export type Kind = 'project' | 'phone' | 'group' | 'browser' | 'video' | 'workflow' | 'component'
+
+/** The team workspace being worked in (empty = your own). Sent with every request. */
+export const WORKSPACE_KEY = 'desknoty.creator.workspace'
+export const workspaceId = () => localStorage.getItem(WORKSPACE_KEY) ?? ''
+const wsQuery = () => (workspaceId() ? `ws=${encodeURIComponent(workspaceId())}` : '')
+/** A media file's address for <img>/<video> (the session cookie authorises it). */
+export const mediaUrl = (id: string, what: 'raw' | 'thumb' = 'raw', download = false) => {
+  const q = [wsQuery(), download ? 'download=1' : ''].filter(Boolean).join('&')
+  return apiUrl(`/api/creator/media/${id}/${what}${q ? `?${q}` : ''}`)
+}
+export const creatorUrl = (path: string) => { const q = wsQuery(); return apiUrl(`/api/creator${path}${q ? `${path.includes('?') ? '&' : '?'}${q}` : ''}`) }
+
+/** Upload with progress (fetch cannot report upload progress). */
+export function uploadFile(path: string, body: Blob, headers: Record<string, string>, onProgress?: (f: number) => void): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest()
+    x.open('POST', apiUrl(`/api/creator${path}`)); x.withCredentials = true
+    for (const [k, v] of Object.entries({ ...headers, ...(workspaceId() ? { 'X-Creator-Workspace': workspaceId() } : {}) })) x.setRequestHeader(k, v)
+    x.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total)
+    x.onload = () => { let d: { error?: string } = {}; try { d = JSON.parse(x.responseText) } catch { /* empty */ } if (x.status < 300) resolve(d); else reject(new Error(d.error ?? `Upload failed (${x.status})`)) }
+    x.onerror = () => reject(new Error('Upload failed: connection lost.'))
+    x.send(body)
+  })
+}
 
 export async function api<T = unknown>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
   const { json, ...rest } = init
+  const ws: Record<string, string> = workspaceId() ? { 'X-Creator-Workspace': workspaceId() } : {}
   const res = await fetch(apiUrl(`/api/creator${path}`), {
     credentials: 'include', ...rest,
-    headers: json === undefined ? rest.headers : { 'Content-Type': 'application/json', ...rest.headers },
+    headers: json === undefined ? { ...ws, ...(rest.headers as Record<string, string>) } : { 'Content-Type': 'application/json', ...ws, ...(rest.headers as Record<string, string>) },
     body: json === undefined ? rest.body : JSON.stringify(json),
   })
   const data = await res.json().catch(() => ({}))
@@ -65,7 +90,7 @@ export interface Device { serial: string; state: string; model: string; android?
 export interface FrameEvent { serial: string; w: number; h: number; q: number; ms: number; url: string }
 /** One packet of the fast (H.264 / Opus) mirror. kind: config | key | delta | audio.config | audio | audio.off */
 export interface MirrorPacket { serial: string; kind: string; pts?: number; w?: number; h?: number; reason?: string; bytes: Uint8Array }
-export interface LinkEvent { t: string; serial?: string; reason?: string; computerId?: string }
+export interface LinkEvent { t: string; serial?: string; reason?: string; computerId?: string; type?: string; id?: string; text?: string; [k: string]: unknown }
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }
 type FileResult = { blob: Blob; name: string; type: string }
 
@@ -83,7 +108,7 @@ class CompanionLink {
 
   connect() {
     if (this.ws && this.ws.readyState <= 1) return
-    const url = apiUrl('/api/creator/ws/browser').replace(/^http/, 'ws')
+    const url = apiUrl(`/api/creator/ws/browser${wsQuery() ? `?${wsQuery()}` : ''}`).replace(/^http/, 'ws')
     const abs = url.startsWith('ws') ? url : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${url}`
     const ws = new WebSocket(abs); ws.binaryType = 'arraybuffer'; this.ws = ws
     ws.onopen = () => { this.ready = true; this.retry = 1000; for (const m of this.queue.splice(0)) ws.send(m); this.emit() }
@@ -128,6 +153,16 @@ class CompanionLink {
       this.send(out.buffer)
     })
   }
+  /** A request whose answer streams back as events (AI chat) before the final reply. */
+  stream<T = unknown>(computerId: string, op: string, args: Record<string, unknown>, onPiece: (e: LinkEvent) => void, timeoutMs = 600_000): Promise<T> {
+    const id = crypto.randomUUID()
+    const off = this.onEvent((e) => { if (e.id === id) onPiece(e) })
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(id); off(); reject(new Error('The computer did not answer in time.')) }, timeoutMs)
+      this.pending.set(id, { resolve: (v) => { off(); resolve(v as T) }, reject: (e) => { off(); reject(e) }, timer })
+      this.send(JSON.stringify({ t: 'req', id, computerId, op, args }))
+    })
+  }
   requestFile(computerId: string, op: string, args: Record<string, unknown>) { return this.request<FileResult>(computerId, op, args) }
   onFrame(fn: (f: FrameEvent) => void) { this.frameSubs.add(fn); return () => { this.frameSubs.delete(fn) } }
   onMirror(fn: (p: MirrorPacket) => void) { this.mirrorSubs.add(fn); return () => { this.mirrorSubs.delete(fn) } }
@@ -143,10 +178,32 @@ export function useLink() {
   return link
 }
 
+/** Live workspace events from the server (task, post, media, notice). */
+export function useLive(types: string[], fn: (e: LinkEvent) => void) {
+  const ref = useRef(fn); ref.current = fn
+  const key = types.join(',')
+  useEffect(() => { link.connect(); return link.onEvent((e) => { if (e.t === 'evt' && key.split(',').includes(String(e.type))) ref.current(e) }) }, [key])
+}
+
+/** GET a JSON endpoint, with reload; `deps` re-fetch it. */
+export function useApi<T>(path: string | null, deps: unknown[] = []) {
+  const [data, setData] = useState<T | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
+  const reload = useCallback(async () => {
+    if (!path) return
+    setLoading(true)
+    try { setData(await api<T>(path)); setError(null) } catch (e) { setError((e as Error).message) } finally { setLoading(false) }
+  }, [path]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { void reload() }, [reload, ...deps]) // eslint-disable-line react-hooks/exhaustive-deps
+  return { data, error, loading, reload, setData }
+}
+
 export function download(blob: Blob, name: string) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
 }
 
-export const fmtBytes = (n: number) => (n > 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`)
+export const fmtBytes = (n: number) => (n > 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n > 1e6 ? `${(n / 1e6).toFixed(n > 1e8 ? 0 : 1)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`)
+export const fmtDur = (s: number) => { s = Math.max(0, s || 0); const m = Math.floor(s / 60); return `${m}:${String(Math.floor(s % 60)).padStart(2, '0')}` }
 export const fmtTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : 'Never')

@@ -27,11 +27,12 @@ import { manage } from './manage.mjs'
 import { ScrcpySession, scrcpyAvailable } from './scrcpy.mjs'
 import { makeIO, mediaOps } from './media.mjs'
 import { aiOps } from './ai.mjs'
+import { phonesEngine } from './phones.mjs'
 
 const run = promisify(execFile)
 const HOME = join(homedir(), '.desknoty-companion')
 const CONFIG = join(HOME, 'config.json')
-const VERSION = '0.4.0'
+const VERSION = '0.5.0'
 mkdirSync(HOME, { recursive: true, mode: 0o700 })
 
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a)
@@ -105,27 +106,35 @@ async function devices() {
 }
 
 const running = new Map() // avd -> child process
-let accel = null // cached result of `emulator -accel-check`
+let accel = null, accelDetail = '' // cached result of `emulator -accel-check`
 async function hasAccel() {
-  if (accel === null) { try { const { stdout } = await run(tool('emulator'), ['-accel-check'], { timeout: 60_000 }); accel = /is installed and usable|is usable/i.test(stdout) } catch { accel = false } }
+  if (accel === null) {
+    try { const { stdout } = await run(tool('emulator'), ['-accel-check'], { timeout: 60_000 }); accel = /is installed and usable|is usable/i.test(stdout); accelDetail = stdout.trim().split('\n').slice(-2).join(' ').slice(0, 300) }
+    catch (e) { accel = false; accelDetail = String(`${e.stdout ?? ''}`.trim() || e.message).split('\n').slice(-2).join(' ').slice(0, 300) }
+  }
   return accel
 }
-async function phoneStart(a) {
+/** Starts a phone now (the queue in phones.mjs decides when). Settings: per-phone DNS servers and graphics mode, kept across restarts. */
+async function phoneStartNow(a, prof = {}) {
   const avd = String(a?.avd ?? '')
   if (!AVD.test(avd)) throw new Error('Unknown phone profile.')
   if (running.has(avd)) return { started: false, note: 'Already running.' }
   const args = ['-avd', avd, '-no-boot-anim', '-netdelay', 'none', '-netspeed', 'full']
   if (a?.headless !== false) args.push('-no-window')
   const fast = await hasAccel()
-  // Without hardware acceleration (no KVM / Hyper-V / HAXM) the emulator can still run x86 images, very slowly.
+  // Without hardware acceleration (no KVM / Hyper-V / WHPX) the emulator can still run x86 images in software, very slowly.
   if (!fast) args.push('-accel', 'off', '-gpu', 'swiftshader_indirect')
+  else args.push('-gpu', prof.gpu ?? 'auto')
+  // Fixed DNS servers: the usual cure for "connected but no internet" when the computer's own DNS (VPN, IPv6-only, company DNS) does not work inside Android.
+  if (prof.dns) args.push('-dns-server', prof.dns)
   const logFile = join(HOME, 'logs', `${avd}.log`); mkdirSync(join(HOME, 'logs'), { recursive: true })
   const out = openSync(logFile, 'a')
   const child = spawn(tool('emulator'), args, { stdio: ['ignore', out, out], detached: false, env: fast ? sdkEnv() : { ...sdkEnv(), ANDROID_I_WANT_MY_TCG: 'yes' } })
   running.set(avd, child)
   child.on('exit', (code) => { running.delete(avd); log(`Phone ${avd} exited (${code}). Log: ${logFile}`) })
-  return { started: true, note: fast ? 'Starting. It appears in the device list once Android has booted.' : 'Starting without hardware acceleration: switch on virtualisation (Hyper-V / Windows Hypervisor Platform, or KVM on Linux) for full speed. Booting can take many minutes.' }
+  return { started: true, note: fast ? 'Starting. It appears in the device list once Android has booted.' : 'Starting without hardware acceleration: switch on virtualisation (Windows Hypervisor Platform, or KVM on Linux) for full speed. Booting can take many minutes.' }
 }
+const phoneStart = (a) => { if (!AVD.test(String(a?.avd ?? ''))) throw new Error('Unknown phone profile.'); return engine.start(a) }
 async function phoneStop(a) {
   const serial = serialOf(a)
   // For Android Emulator phones, "emu kill" saves a Quick Boot snapshot first, so the phone resumes exactly where it was.
@@ -143,7 +152,8 @@ async function phoneCreate(a) {
   const cfg = join(avdHome(), `${name}.avd`, 'config.ini')
   const set = { 'hw.cpu.ncore': int(a.cores ?? 2, 1, 16), 'hw.ramSize': int(a.ramMb ?? 2048, 1024, 16384), 'disk.dataPartition.size': `${int(a.storageGb ?? 8, 2, 256)}G`,
     'hw.lcd.width': int(a.width ?? 1080, 320, 2160), 'hw.lcd.height': int(a.height ?? 1920, 480, 3840), 'hw.lcd.density': int(a.dpi ?? 420, 120, 640),
-    'hw.keyboard': 'yes', 'fastboot.forceColdBoot': 'no', 'hw.audioInput': 'yes', 'hw.audioOutput': 'yes' }
+    'hw.keyboard': 'yes', 'fastboot.forceColdBoot': 'no', 'hw.audioInput': 'yes', 'hw.audioOutput': 'yes', 'hw.gpu.enabled': 'yes', 'hw.gpu.mode': 'auto',
+    ...(image.includes('playstore') ? { 'PlayStore.enabled': 'true' } : {}) }
   let ini = readFileSync(cfg, 'utf8')
   for (const [k, v] of Object.entries(set)) ini = new RegExp(`^${k.replace(/\./g, '\\.')}=.*$`, 'm').test(ini) ? ini.replace(new RegExp(`^${k.replace(/\./g, '\\.')}=.*$`, 'm'), `${k}=${v}`) : `${ini.trimEnd()}\n${k}=${v}\n`
   writeFileSync(cfg, ini)
@@ -370,7 +380,8 @@ function queued(serial, fn) {
   next.finally(() => { if (inputQueues.get(serial) === next) inputQueues.delete(serial) })
   return next
 }
-const ops = { ...manage({ adb, shell, serialOf, int, allowShell }), ...mediaOps({ config: readConfig, adb, serialOf }), ...aiOps({ config: readConfig, ...makeIO(readConfig), sharp }) }
+const engine = phonesEngine({ HOME, sdkRoot, tool, sdkEnv, avdHome, adb, shell, serialOf, int, running, startNow: phoneStartNow, log })
+const ops = { ...engine.ops, ...manage({ adb, shell, serialOf, int, allowShell }), ...mediaOps({ config: readConfig, adb, serialOf }), ...aiOps({ config: readConfig, ...makeIO(readConfig), sharp }) }
 async function handle(ws, msg, body) {
   const a = msg.args ?? {}
   if (String(msg.op).startsWith('input.')) return queued(serialOf(a), () => handleNow(ws, msg, body))
@@ -379,8 +390,8 @@ async function handle(ws, msg, body) {
 async function handleNow(ws, msg, body) {
   const a = msg.args ?? {}
   switch (msg.op) {
-    case 'devices': return { ...(await devices()), images: await systemImages() }
-    case 'system.info': return { os: `${platform()} ${release()}`, host: hostname(), cpus: cpus().length, cpuModel: cpus()[0]?.model ?? '', totalMem: totalmem(), freeMem: freemem(), load: loadavg(), version: VERSION, sdk: sdkRoot(), shell: allowShell(), mirror: scrcpyAvailable(), chrome: Boolean(chromePath()), running: [...running.keys()], acceleration: accel }
+    case 'devices': return { ...(await devices()), images: await systemImages(), launched: [...running.keys()], queued: engine.queue.map((x, i) => ({ avd: x.avd, position: i + 1, why: x.why })) }
+    case 'system.info': return { os: `${platform()} ${release()}`, host: hostname(), cpus: cpus().length, cpuModel: cpus()[0]?.model ?? '', totalMem: totalmem(), freeMem: freemem(), load: loadavg(), version: VERSION, sdk: sdkRoot(), shell: allowShell(), mirror: scrcpyAvailable(), chrome: Boolean(chromePath()), running: [...running.keys()], queued: engine.queue.map((x) => x.avd), acceleration: await hasAccel(), accelDetail }
     case 'adb.connect': { const h = String(a.host ?? ''); if (!/^[\w.-]{1,100}:\d{2,5}$/.test(h)) throw new Error('Use host:port.'); const { stdout } = await run(tool('adb'), ['connect', h], { timeout: 20_000 }); return { result: stdout.trim() } }
     case 'phone.create': return phoneCreate(a)
     case 'phone.start': return phoneStart(a)

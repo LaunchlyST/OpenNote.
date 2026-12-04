@@ -40,8 +40,11 @@ export function ProjectBar({ projectId, setProjectId }: { projectId: string | nu
     setNote('Saving phones…')
     for (const p of leaving) {
       const live = liveOf(p.data, devices)
-      if (live.status !== 'Running' || !live.device || !p.data.computerId) continue
-      try { await link.request(p.data.computerId, 'phone.stop', { serial: live.device.serial }); await phones.update(p.id, { data: { ...p.data, state: 'paused' }, log: 'pause' }); paused++ } catch { /* keeps running */ }
+      if ((live.status !== 'Running' && live.status !== 'Paused') || !live.device || !p.data.computerId) continue
+      try {
+        if (p.data.frozen) await link.request(p.data.computerId, 'phone.resume', { serial: live.device.serial }) // a frozen phone must run to save its snapshot
+        await link.request(p.data.computerId, 'phone.stop', { serial: live.device.serial }); await phones.update(p.id, { data: { ...p.data, state: 'paused', frozen: false }, log: 'pause' }); paused++
+      } catch { /* keeps running */ }
     }
     choose(id)
     for (const p of opening) {

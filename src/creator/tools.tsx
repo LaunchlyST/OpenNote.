@@ -5,7 +5,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Search, RefreshCw, Download, Upload, Trash2, Pencil, FolderPlus, Folder, File as FileIcon, ArrowUp, Play, Square as StopIcon, Info, Package, Home, ArrowLeft, Pause, Wifi, Plane, Wrench, Terminal, Link2 } from 'lucide-react'
-import { download, fmtBytes, link, useItems } from './api'
+import { api, download, fmtBytes, link, useItems } from './api'
+import { MediaPicker } from './media'
 import type { Device } from './api'
 import { Dialog, Empty, confirmAction, useCreator } from './screens'
 import type { PhoneData } from './screens'
@@ -171,6 +172,7 @@ export function AppsScreen() {
   const [system, setSystem] = useState(false); const [q, setQ] = useState('')
   const [info, setInfo] = useState<Record<string, unknown> | null>(null)
   const [sel, setSel] = useState<Set<string>>(new Set())
+  const [multi, setMulti] = useState(false)
   const n = useNotice()
   const apps = useAsync(target ? () => call<{ apps: AppRow[] }>(target, 'apps.details', { system }) : null, [target && keyOf(target), system])
   if (!target) return <NoPhones />
@@ -190,6 +192,7 @@ export function AppsScreen() {
         <label className="cr-inline"><input type="checkbox" checked={system} onChange={(e) => setSystem(e.target.checked)} /> Show system apps</label>
         <button className="cr-btn" onClick={apps.reload}><RefreshCw size={14} /> Refresh</button>
         <button className="cr-btn cr-btn-primary" onClick={async () => { const files = await pickFiles('.apk', true); for (const f of files) await n.run(async () => { const r = await call<{ result: string }>(target, 'apk.install', { name: f.name }, await f.arrayBuffer()); if (!/Success/i.test(r.result)) throw new Error(`${f.name}: ${r.result}`) }, `Installed ${f.name}`); apps.reload() }}><Package size={14} /> Install APK</button>
+        <button className="cr-btn" onClick={() => setMulti(true)}><Package size={14} /> Install on several phones</button>
       </div>
       {sel.size > 0 && <div className="cr-bulk"><span>{sel.size} selected</span><button className="cr-btn" onClick={() => void bulk('app.stop', 'Stop')}>Stop</button><button className="cr-btn" onClick={() => void bulk('app.clear', 'Clear data of')}>Clear data</button><button className="cr-btn cr-btn-danger" onClick={() => void bulk('app.uninstall', 'Uninstall')}>Uninstall</button></div>}
       {n.el}
@@ -213,6 +216,8 @@ export function AppsScreen() {
             </tr>))}</tbody>
         </table>
       )}
+      <AppCompat target={target} installed={new Set((apps.data?.apps ?? []).map((a) => a.pkg))} onChanged={apps.reload} />
+      {multi && <MultiInstall onClose={() => setMulti(false)} />}
       {info && (
         <Dialog title={String(info.pkg)} onClose={() => setInfo(null)}>
           <dl className="cr-dl" data-testid="app-info">
@@ -228,15 +233,75 @@ export function AppsScreen() {
   )
 }
 
+/** Install one or more APKs on several running phones at once, phone by phone, with a result for each. */
+function MultiInstall({ onClose }: { onClose: () => void }) {
+  const running = useRunning()
+  const [sel, setSel] = useState<Set<string>>(new Set(running.map((r) => keyOf({ cid: r.cid, serial: r.d.serial }))))
+  const [files, setFiles] = useState<File[]>([]); const [log, setLog] = useState<string[]>([]); const [busy, setBusy] = useState(false)
+  const go = async () => {
+    setBusy(true); setLog([])
+    for (const f of files) {
+      const buf = await f.arrayBuffer()
+      for (const r of running.filter((x) => sel.has(keyOf({ cid: x.cid, serial: x.d.serial })))) {
+        const res = await call<{ result: string }>({ cid: r.cid, serial: r.d.serial }, 'apk.install', { name: f.name }, buf.slice(0)).then((x) => x.result, (e: Error) => e.message)
+        setLog((l) => [...l, `${/Success/i.test(res) ? '✓' : '✗'} ${f.name} → ${label(r.d)} (${r.d.serial}): ${res}`])
+      }
+    }
+    setBusy(false)
+  }
+  return (
+    <Dialog title="Install on several phones" onClose={onClose}>
+      <div className="cr-checks">{running.map((r) => { const k = keyOf({ cid: r.cid, serial: r.d.serial }); return <label key={k}><input type="checkbox" checked={sel.has(k)} onChange={() => setSel((s) => { const x = new Set(s); if (x.has(k)) x.delete(k); else x.add(k); return x })} /> {label(r.d)} <span className="cr-muted">{r.d.serial} · {r.computer}</span></label> })}</div>
+      <button className="cr-btn" onClick={async () => setFiles(await pickFiles('.apk', true))}><Package size={14} /> Choose APK files</button> <span className="cr-small">{files.map((f) => f.name).join(', ')}</span>
+      {log.length > 0 && <pre className="cr-pre" data-testid="multi-install-log">{log.join('\n')}</pre>}
+      <div className="cr-dialog-foot"><button className="cr-btn" onClick={onClose}>Close</button><button className="cr-btn cr-btn-primary" disabled={busy || !files.length || !sel.size} onClick={() => void go()}>{busy ? 'Installing…' : `Install on ${sel.size} phone(s)`}</button></div>
+    </Dialog>
+  )
+}
+
+/** Apps people market with. The check really opens the app on this phone and reports what works. */
+const POPULAR: [string, string][] = [['com.zhiliaoapp.musically', 'TikTok'], ['com.instagram.android', 'Instagram'], ['com.pinterest', 'Pinterest'], ['com.google.android.youtube', 'YouTube'], ['com.facebook.katana', 'Facebook'], ['com.android.chrome', 'Chrome'], ['com.android.vending', 'Google Play Store']]
+type AppCheck = { pkg: string; name: string; abis: string; ok: boolean; at: string; steps: { name: string; ok: boolean; detail: string; ms: number }[] }
+function AppCompat({ target, installed, onChanged }: { target: Target; installed: Set<string>; onChanged: () => void }) {
+  const [results, setResults] = useState<Record<string, AppCheck>>(() => JSON.parse(localStorage.getItem('desknoty.creator.compat') ?? '{}'))
+  const [busy, setBusy] = useState<string | null>(null)
+  const n = useNotice()
+  const key = (pkg: string) => `${target.serial}|${pkg}`
+  const check = async (pkg: string) => {
+    setBusy(pkg)
+    const r = await n.run(() => call<AppCheck>(target, 'app.check', { pkg }, undefined, 240_000)) as AppCheck | undefined
+    if (r) setResults((x) => { const y = { ...x, [key(pkg)]: r }; localStorage.setItem('desknoty.creator.compat', JSON.stringify(y)); return y })
+    setBusy(null)
+  }
+  return (
+    <div className="cr-card cr-prose" data-testid="app-compat">
+      <h3>App compatibility check</h3>
+      <p className="cr-small">Opens the app on this phone, checks it reaches the front, scrolls, stays running, logs no crash and has an internet connection. Sign-in, posting and uploads are yours to try: each platform decides whether it allows virtual devices.</p>
+      {n.el}
+      <table className="cr-table"><thead><tr><th>App</th><th>On this phone</th><th>Last check</th><th /></tr></thead><tbody>
+        {POPULAR.map(([pkg, name]) => { const r = results[key(pkg)]; const has = installed.has(pkg) || pkg === 'com.android.vending' || pkg === 'com.android.chrome'; return (
+          <tr key={pkg}>
+            <td><b>{name}</b> <span className="cr-small">{pkg}</span></td>
+            <td>{installed.has(pkg) ? 'Installed' : <button className="cr-link" onClick={() => void n.run(() => call(target, 'app.store', { pkg }), `Opened ${name} in Google Play on the phone. Install it there, then run the check.`)}>Get it on Google Play</button>}</td>
+            <td>{r ? <details><summary className={r.ok ? '' : 'cr-bad'}>{r.ok ? 'Works' : `${r.steps.filter((s) => !s.ok).length} problem(s)`} · {new Date(r.at).toLocaleString()}</summary><ul>{r.steps.map((s) => <li key={s.name} className={s.ok ? '' : 'cr-bad'}>{s.ok ? '✓' : '✗'} {s.name}: {s.detail}</li>)}</ul></details> : <span className="cr-muted">Not checked</span>}</td>
+            <td><button className="cr-btn" disabled={!!busy || !has} onClick={() => void check(pkg).then(onChanged)}>{busy === pkg ? 'Checking…' : 'Check'}</button></td>
+          </tr>) })}
+      </tbody></table>
+    </div>
+  )
+}
+
 /* ======================= File Manager ======================= */
 type Entry = { name: string; dir: boolean; link: boolean; size: number; mtime: number }
 const PLACES = ['/sdcard', '/sdcard/Download', '/sdcard/DCIM', '/sdcard/Pictures', '/sdcard/Movies', '/data/local/tmp']
 export function FilesScreen() {
-  const { target, picker } = usePicker('files')
+  const { target, picker, running } = usePicker('files')
   const [path, setPath] = useState('/sdcard'); const [q, setQ] = useState(''); const [drag, setDrag] = useState(false)
   const [progress, setProgress] = useState<string | null>(null)
+  const [sel, setSel] = useState<Set<string>>(new Set()); const [picking, setPicking] = useState(false); const [sendTo, setSendTo] = useState<string[] | null>(null)
   const n = useNotice()
   const list = useAsync(target ? () => call<{ path: string; entries: Entry[] }>(target, 'files.list', { path }) : null, [target && keyOf(target), path])
+  useEffect(() => setSel(new Set()), [path, target && keyOf(target)]) // eslint-disable-line react-hooks/exhaustive-deps
   const storage = useAsync(target ? () => call<{ volumes: Array<{ mount: string; total: number; used: number; free: number }> }>(target, 'files.storage') : null, [target && keyOf(target)])
   if (!target) return <NoPhones />
   const join = (name: string) => `${path === '/' ? '' : path}/${name}`
@@ -250,6 +315,15 @@ export function FilesScreen() {
   }
   const rows = (list.data?.entries ?? []).filter((e) => !q || e.name.toLowerCase().includes(q.toLowerCase()))
   const crumbs = path.split('/').filter(Boolean)
+  /** Move or copy the selected items into another folder on the same phone. */
+  const relocate = (op: 'files.rename' | 'files.copy') => {
+    const dest = prompt(`${op === 'files.copy' ? 'Copy' : 'Move'} ${sel.size} item(s) to which folder? (full path)`, path); if (!dest || !dest.startsWith('/')) return
+    void (async () => { const fails: string[] = []; for (const name of sel) await call(target, op, { path: join(name), to: `${dest.replace(/\/+$/, '')}/${name}` }).catch((e) => fails.push(`${name}: ${(e as Error).message}`))
+      n.show(!fails.length, fails.length ? fails.join(' · ') : `${op === 'files.copy' ? 'Copied' : 'Moved'} ${sel.size} item(s) to ${dest}`); setSel(new Set()); list.reload() })()
+  }
+  const removeSel = () => { if (!confirmAction(`Delete ${sel.size} item(s) from the phone? This cannot be undone.`)) return
+    void (async () => { const fails: string[] = []; for (const name of sel) await call(target, 'files.delete', { path: join(name) }).catch((e) => fails.push(`${name}: ${(e as Error).message}`)); n.show(!fails.length, fails.length ? fails.join(' · ') : `Deleted ${sel.size} item(s)`); setSel(new Set()); list.reload(); storage.reload() })() }
+  const others = running.filter((r) => r.cid === target.cid && r.d.serial !== target.serial)
   return (
     <div className={`cr-files${drag ? ' is-drag' : ''}`} onDragOver={(e) => { e.preventDefault(); setDrag(true) }} onDragLeave={() => setDrag(false)} onDrop={(e) => { e.preventDefault(); setDrag(false); const fs = [...e.dataTransfer.files]; if (fs.length) void send(fs) }}>
       <div className="cr-toolbar">
@@ -259,6 +333,7 @@ export function FilesScreen() {
         <button className="cr-btn" onClick={() => { list.reload(); storage.reload() }}><RefreshCw size={14} /> Refresh</button>
         <button className="cr-btn" onClick={() => { const name = prompt('New folder name'); if (name && !name.includes('/')) void n.run(() => call(target, 'files.mkdir', { path: join(name) }), `Created ${name}`).then(list.reload) }}><FolderPlus size={14} /> New folder</button>
         <button className="cr-btn cr-btn-primary" onClick={async () => { const fs = await pickFiles('*/*', true); if (fs.length) await send(fs) }}><Upload size={14} /> Upload</button>
+        <button className="cr-btn" onClick={() => setPicking(true)}><Upload size={14} /> From Media Library</button>
         <div className="cr-search"><Search size={14} /><input placeholder="Filter this folder" value={q} onChange={(e) => setQ(e.target.value)} /></div>
       </div>
       <div className="cr-crumbs" data-testid="files-path">
@@ -267,11 +342,23 @@ export function FilesScreen() {
         {storage.data?.volumes.map((v) => <span key={v.mount} className="cr-muted cr-small"> · {v.mount}: {fmtBytes(v.free)} free of {fmtBytes(v.total)}</span>)}
       </div>
       {n.el}{progress && <div className="cr-note">{progress}</div>}
+      {sel.size > 0 && <div className="cr-bulk" data-testid="files-bulk"><span>{sel.size} selected</span>
+        <button className="cr-btn" onClick={() => relocate('files.rename')}>Move to…</button>
+        <button className="cr-btn" onClick={() => relocate('files.copy')}>Copy to…</button>
+        <button className="cr-btn" disabled={!others.length} title={others.length ? '' : 'Start another phone on this computer'} onClick={() => setSendTo([...sel])}>Send to another phone</button>
+        <button className="cr-btn cr-btn-danger" onClick={removeSel}>Delete</button></div>}
+      {picking && <MediaPicker multiple title="Send from Media Library" onClose={() => setPicking(false)} onPick={(items) => { setPicking(false); const dir = path.startsWith('/sdcard/DCIM') ? 'DCIM' : 'Download'
+        void n.run(() => api('/media/transfer', { method: 'POST', json: { ids: items.map((i) => i.id), computerId: target.cid, serials: [target.serial], dir } }), `Sending ${items.length} file(s) to /sdcard/${dir === 'DCIM' ? 'DCIM/Desknoty' : 'Download'} — progress in Running Tasks.`) }} />}
+      {sendTo && <Dialog title={`Send ${sendTo.length} item(s) to another phone`} onClose={() => setSendTo(null)}>
+        <p className="cr-small">Copies into the other phone's Download folder. Both phones must run on the same computer.</p>
+        <div className="cr-checks">{others.map((r) => <button key={r.d.serial} className="cr-btn" onClick={() => { const items = sendTo; setSendTo(null); void (async () => { const fails: string[] = []; for (const name of items) await call(target, 'files.transfer', { path: join(name), toSerial: r.d.serial, toDir: '/sdcard/Download' }, undefined, 900_000).catch((e) => fails.push(`${name}: ${(e as Error).message}`)); n.show(!fails.length, fails.length ? fails.join(' · ') : `Sent ${items.length} item(s) to ${label(r.d)}`) })() }}>{label(r.d)} · {r.d.serial}</button>)}</div>
+      </Dialog>}
       {list.loading && !list.data ? <div className="cr-loading">Reading the folder…</div> : list.error ? <div className="cr-error">{list.error}</div> : rows.length === 0 ? <Empty title="This folder is empty"><p>Drop files here, or use Upload.</p></Empty> : (
         <table className="cr-table" data-testid="files-table">
-          <thead><tr><th>Name</th><th>Size</th><th>Modified</th><th /></tr></thead>
+          <thead><tr><th><input type="checkbox" aria-label="Select all" checked={sel.size === rows.length && rows.length > 0} onChange={(ev) => setSel(ev.target.checked ? new Set(rows.map((r) => r.name)) : new Set())} /></th><th>Name</th><th>Size</th><th>Modified</th><th /></tr></thead>
           <tbody>{rows.map((e) => (
             <tr key={e.name}>
+              <td><input type="checkbox" aria-label={`Select ${e.name}`} checked={sel.has(e.name)} onChange={() => setSel((s0) => { const x = new Set(s0); if (x.has(e.name)) x.delete(e.name); else x.add(e.name); return x })} /></td>
               <td>{e.dir ? <button className="cr-link" onClick={() => setPath(join(e.name))}><Folder size={14} /> {e.name}</button> : <span><FileIcon size={14} /> {e.name}</span>}{e.link ? <span className="cr-muted cr-small"> (link)</span> : null}</td>
               <td className="cr-muted">{e.dir ? '—' : e.size < 1e6 ? `${Math.max(1, Math.round(e.size / 1024))} KB` : fmtBytes(e.size)}</td>
               <td className="cr-muted">{e.mtime ? new Date(e.mtime).toLocaleString() : '—'}</td>
