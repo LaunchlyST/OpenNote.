@@ -182,12 +182,33 @@ function SettingsPane(p: { dark: boolean; setDark: (v: boolean) => void; collaps
   )
 }
 
+const HELP: [string, string, string, string][] = [
+  ['Getting started', 'Install the desktop companion from Connected Computers, pair it with the code shown, then create a phone in Cloud Phones. Phones run on your own computer, so how many run at once depends on its CPU and memory, not on your plan.', 'connected-computers', 'Connected Computers'],
+  ['Phones and Android versions', 'Pick Android 13, 14 or 15 (with or without Google Play) when you create a phone; Creator downloads the image after you accept its licence. Turn on virtualisation (Windows Hypervisor Platform) in Windows for full speed.', 'cloud-phones', 'Cloud Phones'],
+  ['Watching and controlling many phones', 'Device Wall shows live screens in 1–24 tile layouts with adaptive quality. Synchronizer repeats taps and typing on the phones you select.', 'device-wall', 'Device Wall'],
+  ['Media, editing and AI', 'Upload to the Media Library, edit in the Video Editor and use the AI tools. AI runs on your computer with free open-source models (Ollama, ComfyUI); a GPU is needed for image and video generation.', 'media-library', 'Media Library'],
+  ['Automation', 'Build workflows visually, test them, and run them on a schedule. Running Tasks and Task History show every step and error.', 'automation-studio', 'Automation Studio'],
+  ['Social publishing', "Connect accounts through each platform's official sign-in. Nothing is posted until you press Publish now or approve a schedule. Platforms must approve Desknoty's app before public posting works.", 'social-accounts', 'Social Accounts'],
+  ['Team', 'Invite people by email and choose their role. Fine-tune what each person can do in Permissions. Members need their own Pro plan.', 'team-members', 'Team Members'],
+  ['API, MCP and webhooks', 'Create a scoped API key, connect an AI assistant through MCP, or receive signed webhooks when tasks finish or posts publish.', 'developer-documentation', 'Developer Documentation'],
+  ['Backups', 'Back up your workspace or media files, check and download them, and restore. Phone backups are stored on the computer that runs the phone.', 'backups', 'Backups'],
+  ['Privacy and rules', 'Your phones, files and accounts are private to your workspace. Creator does not hide automation from platforms or bypass their security; follow each platform’s terms.', 'activity-logs', 'Activity Logs'],
+]
+
 function Help() {
+  const { navigate } = useRouter()
+  const [q, setQ] = useState('')
+  const list = HELP.filter((h) => !q || `${h[0]} ${h[1]}`.toLowerCase().includes(q.toLowerCase()))
   return (
-    <div className="cr-card cr-prose">
-      <p><b>Phones run on your own computer.</b> The Desknoty Creator desktop companion runs Android emulators on your PC and streams them here, so how many run at once depends on your hardware, not your plan.</p>
-      <p><b>Social publishing</b> uses each platform's official API and needs their approval before posting works.</p>
-      <p>Questions? Use Account → Support in Desknoty.</p>
+    <div data-testid="help-screen">
+      <input className="cr-input cr-search-input" placeholder="Search help" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search help" />
+      <div className="cr-cards" style={{ marginTop: 12 }}>
+        {list.map(([t, body, id, label]) => (
+          <div key={t} className="cr-card cr-prose"><h3>{t}</h3><p>{body}</p><button className="cr-btn" onClick={() => navigate(`/creator/${id}`)}>Open {label}</button></div>
+        ))}
+      </div>
+      {!list.length && <p className="cr-muted">Nothing matches. Try another word.</p>}
+      <p className="cr-muted" style={{ marginTop: 12 }}>Still stuck? Use Account → Support in Desknoty.</p>
     </div>
   )
 }
