@@ -496,7 +496,7 @@ export async function createPostFromAutomation(userId: string, c: Record<string,
   const targets = (Array.isArray(c.accountIds) ? c.accountIds : []).filter((x): x is string => typeof x === 'string').map((accountId) => ({ accountId }))
   const when = typeof c.when === 'string' && !Number.isNaN(Date.parse(c.when)) ? new Date(c.when).toISOString() : null
   await sql.run('INSERT INTO creator_post (id, "userId", status, title, caption, "mediaIds", targets, "scheduledFor", tz, "createdBy", "createdAt", "updatedAt") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    id, userId, when ? 'scheduled' : 'draft', String(c.title ?? '').slice(0, 300), String(c.caption ?? '').slice(0, 40000), JSON.stringify((Array.isArray(c.mediaIds) ? c.mediaIds : []).filter((x) => typeof x === 'string')), JSON.stringify(targets), when, (await getSettings(userId)).timezone, `automation (${createdBy})`, t, t)
+    id, userId, when ? 'scheduled' : 'draft', String(c.title ?? '').slice(0, 300), String(c.caption ?? '').slice(0, 40000), JSON.stringify((Array.isArray(c.mediaIds) ? c.mediaIds : typeof c.mediaIds === 'string' ? c.mediaIds.split(/[\s,]+/) : []).filter((x): x is string => typeof x === 'string' && /^med_[\w-]{4,40}$/.test(x)).slice(0, 20)), JSON.stringify(targets), when, (await getSettings(userId)).timezone, `automation (${createdBy})`, t, t)
   bus.emit(userId, 'post', { id, status: when ? 'scheduled' : 'draft' })
   return id
 }

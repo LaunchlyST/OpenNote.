@@ -7,6 +7,7 @@ import { ALL_MODULES, CREATOR_GROUPS, isLive } from './modules'
 import { MediaScreen } from './media'
 import { EditorScreen } from './editor'
 import { AiAssistantScreen, AiImageScreen, AiVideoScreen } from './ai'
+import { AccountsScreen, PublisherScreen, CalendarScreen, PostHistoryScreen, AnalyticsScreen } from './social'
 import { StudioScreen, BuilderScreen, TemplatesScreen, SchedulerScreen, RunningTasksScreen, TaskHistoryScreen } from './automation'
 import { SyncScreen, AppsScreen, FilesScreen, NetworkScreen, AdbScreen } from './tools'
 import { CreatorProvider, PhonesScreen, WallScreen, ComputersScreen, ResourcesScreen, GroupsScreen, BrowsersScreen, ActivityScreen } from './screens'
@@ -131,6 +132,11 @@ export default function CreatorApp() {
           {active.id === 'task-scheduler' && <SchedulerScreen />}
           {active.id === 'running-tasks' && <RunningTasksScreen />}
           {active.id === 'task-history' && <TaskHistoryScreen />}
+          {active.id === 'social-accounts' && <AccountsScreen />}
+          {active.id === 'content-publisher' && <PublisherScreen />}
+          {active.id === 'content-calendar' && <CalendarScreen />}
+          {active.id === 'post-history' && <PostHistoryScreen />}
+          {active.id === 'analytics' && <AnalyticsScreen />}
         </section>
       </main>
     </div>
