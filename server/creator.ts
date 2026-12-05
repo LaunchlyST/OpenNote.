@@ -121,6 +121,7 @@ export function creatorRouter() {
   r.use(withWorkspace)
   r.get('/access', (req: Authed, res) => res.json({ ok: true, plan: 'pro', workspace: req.cw!.owner, role: req.cw!.role, perms: [...req.cw!.perms], me: req.cw!.actor }))
   r.use('/team', teamRouter())
+  r.get('/dev/mcp-tools', can('developer.manage'), async (_req, res) => res.json({ items: (await import('./creator-api.ts')).mcpToolList() }))
   r.use('/dev', devRouter())
   r.use(creatorFeatures())
   return r

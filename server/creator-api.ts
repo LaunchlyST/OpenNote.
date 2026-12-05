@@ -106,6 +106,9 @@ const TOOLS: Tool[] = [
     input: { tool: s('string', 'Tool'), inputs: s('object', 'e.g. {"topic":"…"} or {"prompt":"…"}') }, call: (a) => ['POST', '/ai/generate', { tool: a.tool ?? 'assistant', inputs: a.inputs ?? {} }] },
 ]
 
+/** Tool list for the dashboard's MCP page (no handlers). */
+export const mcpToolList = () => TOOLS.map((t) => ({ name: t.name, description: t.description, scope: t.scope, confirm: t.confirm ?? null, input: t.input }))
+
 export function mcpRouter(port: number) {
   const r = Router()
   r.get('/api/mcp', (_req, res) => res.status(405).set('Allow', 'POST').json({ error: 'Use POST (MCP Streamable HTTP).' }))

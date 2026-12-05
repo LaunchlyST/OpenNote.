@@ -1,3 +1,4 @@
+import { TeamScreen, PermissionsScreen, ApiScreen, McpScreen, WebhooksScreen, DevDocsScreen, BackupsScreen } from './admin'
 import { useEffect, useState } from 'react'
 import { ChevronsLeft, ChevronsRight, ArrowLeft, Moon, Sun, Lock } from 'lucide-react'
 import { useRouter } from '../router'
@@ -137,6 +138,13 @@ export default function CreatorApp() {
           {active.id === 'content-calendar' && <CalendarScreen />}
           {active.id === 'post-history' && <PostHistoryScreen />}
           {active.id === 'analytics' && <AnalyticsScreen />}
+          {active.id === 'team-members' && <TeamScreen />}
+          {active.id === 'permissions' && <PermissionsScreen />}
+          {active.id === 'api' && <ApiScreen />}
+          {active.id === 'mcp-integration' && <McpScreen />}
+          {active.id === 'webhooks' && <WebhooksScreen />}
+          {active.id === 'developer-documentation' && <DevDocsScreen />}
+          {active.id === 'backups' && <BackupsScreen />}
         </section>
       </main>
     </div>
